@@ -1868,10 +1868,10 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                 listTile(
                   icon: Icons.password_outlined,
                   title: 'Web 访问密码',
-                  subtitle: Text(
+                  trailing: Text(
                     bind.mainGetCommon(key: 'web-password-set') == 'true'
-                        ? '已设置（独立于 RustDesk 密码，每次连接需被控端授权）'
-                        : '未设置，Web 登录不可用',
+                        ? '已设置'
+                        : '未设置',
                     style: const TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                   onTap: locked
@@ -1940,7 +1940,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                             ),
                           );
                           if (res == true) {
-                            BotToast.showText(text: 'Web 访问密码已更新');
+                            showToast('Web 访问密码已更新');
                           }
                         },
                 ),
