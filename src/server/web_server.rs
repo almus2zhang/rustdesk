@@ -47,17 +47,63 @@ const AVI_MAGIC_HEADER: &[u8; 12] = b"RIFF\xff\xff\xff\x7fAVI ";
 const WEB_PASSWORD_H1_OPTION: &str = "web-password-h1";
 const WEB_PASSWORD_SALT_OPTION: &str = "web-password-salt";
 
+fn parse_option_from_toml(path: &std::path::Path, key: &str) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == key {
+                return v.trim().trim_matches('\'').trim_matches('"').to_owned();
+            }
+        }
+    }
+    String::new()
+}
+
+fn find_user_local_toml_with_web_password() -> Option<(String, String)> {
+    #[cfg(windows)]
+    {
+        if let Ok(entries) = std::fs::read_dir(r"C:\Users") {
+            for entry in entries.flatten() {
+                let p = entry
+                    .path()
+                    .join(r"AppData\Roaming\RustDesk\config\RustDesk_local.toml");
+                if p.exists() {
+                    let h1 = parse_option_from_toml(&p, WEB_PASSWORD_H1_OPTION);
+                    if from_hex_32(&h1).is_some() {
+                        let salt = parse_option_from_toml(&p, WEB_PASSWORD_SALT_OPTION);
+                        return Some((h1, salt));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn get_web_password_storage_and_salt() -> (String, String) {
-    // Read from disk so a password set from another window/process takes effect
-    // without restarting the service.
-    (
-        LocalConfig::get_option_from_file(WEB_PASSWORD_H1_OPTION),
-        LocalConfig::get_option_from_file(WEB_PASSWORD_SALT_OPTION),
-    )
+    let h1_mem = LocalConfig::get_option(WEB_PASSWORD_H1_OPTION);
+    if from_hex_32(&h1_mem).is_some() {
+        return (h1_mem, LocalConfig::get_option(WEB_PASSWORD_SALT_OPTION));
+    }
+    let h1_disk = LocalConfig::get_option_from_file(WEB_PASSWORD_H1_OPTION);
+    if from_hex_32(&h1_disk).is_some() {
+        return (
+            h1_disk,
+            LocalConfig::get_option_from_file(WEB_PASSWORD_SALT_OPTION),
+        );
+    }
+    if let Some(pair) = find_user_local_toml_with_web_password() {
+        return pair;
+    }
+    (String::new(), String::new())
 }
 
 pub fn is_web_password_set() -> bool {
-    from_hex_32(&LocalConfig::get_option_from_file(WEB_PASSWORD_H1_OPTION)).is_some()
+    let (h1, _) = get_web_password_storage_and_salt();
+    from_hex_32(&h1).is_some()
 }
 
 #[cfg(feature = "flutter")]
@@ -95,8 +141,26 @@ pub fn set_web_password(password: &str) {
     hasher.update(salt.as_bytes());
     let mut h1 = [0u8; 32];
     h1.copy_from_slice(&hasher.finalize());
-    LocalConfig::set_option(WEB_PASSWORD_H1_OPTION.to_owned(), to_hex(&h1));
-    LocalConfig::set_option(WEB_PASSWORD_SALT_OPTION.to_owned(), salt);
+    let h1_hex = to_hex(&h1);
+    LocalConfig::set_option(WEB_PASSWORD_H1_OPTION.to_owned(), h1_hex.clone());
+    LocalConfig::set_option(WEB_PASSWORD_SALT_OPTION.to_owned(), salt.clone());
+    let _ = std::thread::spawn(move || {
+        let rt = hbb_common::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if let Ok(rt) = rt {
+            rt.block_on(async move {
+                if let Ok(mut c) = crate::ipc::connect(1000, "").await {
+                    let _ = c
+                        .send_config("web-password-h1", h1_hex)
+                        .await;
+                    let _ = c
+                        .send_config("web-password-salt", salt)
+                        .await;
+                }
+            });
+        }
+    });
 }
 
 struct ChallengeEntry {

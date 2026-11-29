@@ -353,6 +353,7 @@ pub enum Data {
     CmErr(String),
     ListSendFileClients(Vec<(i32, String, String, String)>),
     SendFilesToClient((Option<i32>, Vec<String>)),
+    GetFromClient((Option<i32>, String)),
     // CM-side file reading responses (Windows only)
     // These are sent from CM back to Connection when CM handles file reading
     /// Response to ReadFile: contains initial file list or error
@@ -885,6 +886,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     crate::audio_service::set_voice_call_input_device(Some(value), true);
                 } else if name == "unlock-pin" {
                     Config::set_unlock_pin(&value);
+                } else if name == "web-password-h1" || name == "web-password-salt" {
+                    hbb_common::config::LocalConfig::set_option(name.clone(), value);
                 } else {
                     return;
                 }
@@ -1124,6 +1127,10 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::SendFilesToClient((conn_id, paths)) => {
             crate::server::Connection::send_files_to_client(conn_id, paths);
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Data::GetFromClient((conn_id, dest_dir)) => {
+            crate::server::Connection::request_get_from_client(conn_id, dest_dir);
+        }
         _ => {}
     };
 }
@@ -1144,6 +1151,14 @@ pub async fn list_send_file_clients() -> ResultType<Vec<(i32, String, String, St
 pub async fn send_files_to_clients(conn_id: Option<i32>, paths: Vec<String>) -> ResultType<()> {
     let mut c = connect(1000, "").await?;
     c.send(&Data::SendFilesToClient((conn_id, paths))).await?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn get_from_client(conn_id: Option<i32>, dest_dir: String) -> ResultType<()> {
+    let mut c = connect(1000, "").await?;
+    c.send(&Data::GetFromClient((conn_id, dest_dir))).await?;
     Ok(())
 }
 

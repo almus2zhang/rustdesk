@@ -1099,6 +1099,13 @@ void androidChannelInit() {
             }
             break;
           }
+        case "on_share_files":
+          {
+            final files =
+                (arguments as List?)?.whereType<String>().toList() ?? [];
+            handleSharedFiles(files);
+            break;
+          }
       }
     } catch (e) {
       debugPrintStack(label: "MethodCallHandler err:$e");
@@ -1118,6 +1125,10 @@ void androidChannelInit() {
       debugPrint("check_usb_accessory error: $e");
     }
   });
+}
+
+Future<void> handleSharedFiles(List<String> files) async {
+  await gFFI.fileModel.sendSharedFilesToPeer(files);
 }
 
 void showScamWarning(BuildContext context, ServerModel serverModel) {

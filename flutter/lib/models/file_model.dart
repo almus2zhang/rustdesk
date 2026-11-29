@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
@@ -160,6 +161,72 @@ class FileModel {
         isDir: isDir,
       );
       showToast('正在接收 $name → Download/RustDesk');
+    }
+  }
+
+  Future<void> requestGetFromClient(String destDir) async {
+    if (isWeb || destDir.isEmpty) return;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.any,
+      allowMultiple: true,
+    );
+    final files = result?.files.where((f) => f.path != null).toList() ?? [];
+    if (files.isEmpty) return;
+    for (final f in files) {
+      final name = f.name;
+      final entry = Entry()
+        ..path = f.path!
+        ..name = name
+        ..entryType = 0
+        ..size = f.size;
+      final jobId = jobController.addTransferJob(entry, false);
+      bind.sessionSendFiles(
+        sessionId: sessionId,
+        actId: jobId,
+        path: f.path!,
+        to: PathUtil.join(destDir, name, true),
+        fileNum: 0,
+        includeHidden: false,
+        isRemote: false,
+        isDir: false,
+      );
+      showToast('正在发送 $name → 被控端');
+    }
+  }
+
+  Future<void> sendSharedFilesToPeer(List<String> files) async {
+    if (files.isEmpty) return;
+    final connSessionId = bind.sessionGetConnSessionId(sessionId: sessionId);
+    if (connSessionId.isEmpty) {
+      showToast('无连接');
+      return;
+    }
+    final pi = parent.target?.ffiModel.pi;
+    final username = pi?.username ?? '';
+    final platform = (pi?.platform ?? '').toLowerCase();
+    final isWin = platform.contains('windows');
+    final destDir = isWin
+        ? 'C:\\Users\\$username\\Downloads'
+        : '/home/$username/Downloads';
+    for (final f in files) {
+      final name = f.split(RegExp(r'[/\\]')).last;
+      final entry = Entry()
+        ..path = f
+        ..name = name
+        ..entryType = 0
+        ..size = 0;
+      final jobId = jobController.addTransferJob(entry, false);
+      bind.sessionSendFiles(
+        sessionId: sessionId,
+        actId: jobId,
+        path: f,
+        to: PathUtil.join(destDir, name, isWin),
+        fileNum: 0,
+        includeHidden: false,
+        isRemote: false,
+        isDir: false,
+      );
+      showToast('正在发送 $name → 被控端');
     }
   }
 
