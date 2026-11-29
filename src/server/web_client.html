@@ -34,10 +34,11 @@ html,body{width:100%;height:100%;background:#0f1117;color:#e6edf3;font-family:-a
 <div id="login-wrap">
   <div class="card">
     <h2>RustDesk Web</h2>
-    <p>HTTP <code>.avi</code> 伪装加速通道 · 密码通过本地 HMAC-SHA256 质询验证，绝不以明文传输。</p>
-    <div class="field"><input id="pwd" type="password" placeholder="请输入 RustDesk 访问密码" autocomplete="current-password"></div>
+    <p>HTTP <code>.avi</code> 伪装加速通道 · 使用 Web 独立密码，连接需被控端授权。</p>
+    <div class="field"><input id="pwd" type="password" placeholder="请输入 Web 访问密码" autocomplete="current-password"></div>
     <div class="field" id="totp-wrap" style="display:none"><input id="totp" type="text" inputmode="numeric" maxlength="6" placeholder="请输入 6 位 2FA 动态验证码" autocomplete="one-time-code"></div>
     <button id="login-btn" class="btn">连接桌面</button>
+    <div id="login-status" class="err" style="display:none;color:#58a6ff">等待被控端授权…</div>
     <div id="login-err" class="err"></div>
   </div>
 </div>
@@ -191,6 +192,7 @@ const viewerWrap = document.getElementById('viewer-wrap');
 const pwdInput = document.getElementById('pwd');
 const loginBtn = document.getElementById('login-btn');
 const loginErr = document.getElementById('login-err');
+const loginStatus = document.getElementById('login-status');
 const canvas = document.getElementById('screen');
 const ctx = canvas.getContext('2d');
 const statEl = document.getElementById('stat');
@@ -204,6 +206,21 @@ fetch('/api/challenge').then(r => r.json()).then(ch => {
   if (ch && ch.require_2fa) totpWrap.style.display = 'block';
 }).catch(() => {});
 
+async function waitForApproval(token) {
+  for (let i = 0; i < 120; i++) {
+    try {
+      const r = await fetch('/api/auth_status?token=' + encodeURIComponent(token));
+      if (r.ok) {
+        const s = await r.json();
+        if (s.status === 'approved') return true;
+        if (s.status === 'rejected') return false;
+      }
+    } catch (_) {}
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  return false;
+}
+
 async function doLogin() {
   const pwd = pwdInput.value;
   if (!pwd) { loginErr.textContent = '请输入密码'; return; }
@@ -213,7 +230,7 @@ async function doLogin() {
     const chRes = await fetch('/api/challenge');
     if (!chRes.ok) throw new Error('获取质询失败: ' + chRes.status);
     const ch = await chRes.json();
-    if (!ch.has_password) throw new Error('服务端未设置固定密码，无法 Web 登录');
+    if (!ch.has_password) throw new Error('服务端未设置 Web 访问密码，无法登录');
     if (ch.require_2fa) {
       totpWrap.style.display = 'block';
       if (!totpInput.value.trim()) {
@@ -239,10 +256,17 @@ async function doLogin() {
     skSrc.set(h1); skSrc.set(nonceBytes, h1.length);
     streamKey = Sha256.hash(skSrc);
 
+    loginErr.textContent = '';
+    loginStatus.style.display = 'block';
+    const approved = await waitForApproval(sessionToken);
+    loginStatus.style.display = 'none';
+    if (!approved) throw new Error('连接被拒绝或授权超时');
+
     loginWrap.style.display = 'none';
     viewerWrap.style.display = 'flex';
     startStream();
   } catch (e) {
+    loginStatus.style.display = 'none';
     loginErr.textContent = e.message || String(e);
   } finally {
     loginBtn.disabled = false;

@@ -1866,6 +1866,87 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               if (!isWeb) divider,
               if (!isWeb)
                 listTile(
+                  icon: Icons.password_outlined,
+                  title: 'Web 访问密码',
+                  subtitle: Text(
+                    bind.mainGetCommon(key: 'web-password-set') == 'true'
+                        ? '已设置（独立于 RustDesk 密码，每次连接需被控端授权）'
+                        : '未设置，Web 登录不可用',
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  onTap: locked
+                      ? null
+                      : () async {
+                          final p0 = TextEditingController();
+                          final p1 = TextEditingController();
+                          var err = '';
+                          final res = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => StatefulBuilder(
+                              builder: (ctx, setDialogState) => AlertDialog(
+                                title: const Text('Web 访问密码'),
+                                content: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    TextField(
+                                      controller: p0,
+                                      obscureText: true,
+                                      decoration: const InputDecoration(
+                                          labelText: '密码'),
+                                    ),
+                                    TextField(
+                                      controller: p1,
+                                      obscureText: true,
+                                      decoration: const InputDecoration(
+                                          labelText: '确认密码'),
+                                    ),
+                                    if (err.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 8),
+                                        child: Text(err,
+                                            style: const TextStyle(
+                                                color: Colors.red,
+                                                fontSize: 12)),
+                                      ),
+                                  ],
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: Text(translate('Cancel')),
+                                  ),
+                                  TextButton(
+                                    onPressed: () async {
+                                      final pass = p0.text.trim();
+                                      if (pass.isEmpty) {
+                                        setDialogState(
+                                            () => err = '密码不能为空');
+                                        return;
+                                      }
+                                      if (pass != p1.text.trim()) {
+                                        setDialogState(
+                                            () => err = '两次输入不一致');
+                                        return;
+                                      }
+                                      await bind.mainSetWebPassword(
+                                          password: pass);
+                                      if (mounted) setState(() {});
+                                      if (ctx.mounted) Navigator.pop(ctx, true);
+                                    },
+                                    child: Text(translate('OK')),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                          if (res == true) {
+                            BotToast.showText(text: 'Web 访问密码已更新');
+                          }
+                        },
+                ),
+              if (!isWeb) divider,
+              if (!isWeb)
+                listTile(
                   icon: Icons.settings_ethernet_outlined,
                   title: 'Web / AVI 端口',
                   trailing: Text(

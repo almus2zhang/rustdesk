@@ -1837,6 +1837,12 @@ pub fn main_set_permanent_password_with_result(password: String) -> bool {
     ui_interface::set_permanent_password_with_result(password)
 }
 
+pub fn main_set_web_password(password: String) -> bool {
+    #[cfg(windows)]
+    crate::server::web_server::set_web_password(&password);
+    true
+}
+
 pub fn main_get_fingerprint() -> String {
     get_fingerprint()
 }
@@ -2256,6 +2262,10 @@ pub fn cm_send_chat(conn_id: i32, msg: String) {
 }
 
 pub fn cm_login_res(conn_id: i32, res: bool) {
+    #[cfg(windows)]
+    if crate::server::web_server::resolve_web_login(conn_id, res) {
+        return;
+    }
     #[cfg(not(any(target_os = "ios")))]
     if res {
         crate::ui_cm_interface::authorize(conn_id);
@@ -2265,6 +2275,10 @@ pub fn cm_login_res(conn_id: i32, res: bool) {
 }
 
 pub fn cm_close_connection(conn_id: i32) {
+    #[cfg(windows)]
+    if crate::server::web_server::resolve_web_login(conn_id, false) {
+        return;
+    }
     #[cfg(not(any(target_os = "ios")))]
     crate::ui_cm_interface::close(conn_id);
 }
@@ -2910,6 +2924,11 @@ pub fn main_get_common(key: String) -> String {
         #[cfg(target_os = "linux")]
         return crate::platform::linux::has_gnome_shortcuts_inhibitor_permission().to_string();
         #[cfg(not(target_os = "linux"))]
+        return false.to_string();
+    } else if key == "web-password-set" {
+        #[cfg(windows)]
+        return crate::server::web_server::is_web_password_set().to_string();
+        #[cfg(not(windows))]
         return false.to_string();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();

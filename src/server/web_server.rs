@@ -4,25 +4,24 @@
 //! RustDesk's native `21118` protocol, so existing desktop/mobile connections
 //! are unaffected.
 //!
-//! Security model over plain HTTP (for networks that only unthrottle HTTP `.avi`):
-//! - Login uses single-use random `nonce` + `HMAC-SHA256(h1, nonce)` where
-//!   `h1 = SHA256(password + salt)`. The plaintext password never crosses HTTP.
-//! - Both `/live.avi` video frames (after the 12-byte `RIFF....AVI ` header)
-//!   and `/api/input` payloads are encrypted with per-session `ChaCha20`
-//!   derived from `SHA256(h1 || nonce)`.
+//! Login uses a single-use random `nonce` + `HMAC-SHA256(h1, nonce)`, where
+//! `h1 = SHA256(web password + salt)`. A Web login stays pending until it is
+//! approved in the CM window; streams and input are rejected before approval.
+//! `/live.avi` video frames and `/api/input` payloads use per-session
+//! `ChaCha20` derived from `SHA256(h1 || nonce)`.
 
 use std::{
     collections::HashMap,
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, Once,
     },
     time::{Duration, Instant},
 };
 
 use hbb_common::{
-    config::{decode_permanent_password_h1_from_storage, Config},
+    config::Config,
     log,
     message_proto::{ControlKey, KeyEvent, MouseEvent},
     rand::{self, RngCore},
@@ -45,6 +44,48 @@ use crate::server::input_service::{handle_key, handle_mouse};
 const DEFAULT_WEB_AVI_PORT: u16 = 21120;
 const WEB_CLIENT_HTML: &str = include_str!("web_client.html");
 const AVI_MAGIC_HEADER: &[u8; 12] = b"RIFF\xff\xff\xff\x7fAVI ";
+const WEB_PASSWORD_H1_OPTION: &str = "web-password-h1";
+const WEB_PASSWORD_SALT_OPTION: &str = "web-password-salt";
+
+fn get_web_password_storage_and_salt() -> (String, String) {
+    (
+        Config::get_option(WEB_PASSWORD_H1_OPTION),
+        Config::get_option(WEB_PASSWORD_SALT_OPTION),
+    )
+}
+
+pub fn is_web_password_set() -> bool {
+    from_hex_32(&Config::get_option(WEB_PASSWORD_H1_OPTION)).is_some()
+}
+
+#[cfg(feature = "flutter")]
+fn push_cm_event(evt: String) {
+    let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_CM, evt);
+}
+
+#[cfg(not(feature = "flutter"))]
+fn push_cm_event(_evt: String) {}
+
+/// Web UI password is independent from the RustDesk permanent password.
+/// Stored as hex(SHA256(password + salt)) in ordinary options.
+pub fn set_web_password(password: &str) {
+    if password.is_empty() {
+        Config::set_option(WEB_PASSWORD_H1_OPTION.to_owned(), "".to_owned());
+        Config::set_option(WEB_PASSWORD_SALT_OPTION.to_owned(), "".to_owned());
+        return;
+    }
+    let mut salt = Config::get_option(WEB_PASSWORD_SALT_OPTION);
+    if salt.is_empty() {
+        salt = Config::get_auto_password(6);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(password.as_bytes());
+    hasher.update(salt.as_bytes());
+    let mut h1 = [0u8; 32];
+    h1.copy_from_slice(&hasher.finalize());
+    Config::set_option(WEB_PASSWORD_H1_OPTION.to_owned(), to_hex(&h1));
+    Config::set_option(WEB_PASSWORD_SALT_OPTION.to_owned(), salt);
+}
 
 struct ChallengeEntry {
     created_at: Instant,
@@ -57,6 +98,12 @@ struct WebSession {
     last_input_seq: u32,
 }
 
+struct PendingWebLogin {
+    stream_key: [u8; 32],
+    cm_id: i32,
+    created_at: Instant,
+}
+
 #[derive(Clone)]
 struct ActiveTunnel {
     tx_in: mpsc::Sender<Vec<u8>>,
@@ -66,6 +113,8 @@ struct ActiveTunnel {
 lazy_static::lazy_static! {
     static ref CHALLENGES: Mutex<HashMap<String, ChallengeEntry>> = Mutex::new(HashMap::new());
     static ref WEB_SESSIONS: Mutex<HashMap<String, WebSession>> = Mutex::new(HashMap::new());
+    static ref WEB_PENDING: Mutex<HashMap<String, PendingWebLogin>> = Mutex::new(HashMap::new());
+    static ref WEB_LOGIN_IDS: Mutex<HashMap<i32, String>> = Mutex::new(HashMap::new());
     static ref DISPLAY_SIZE: Mutex<(i32, i32)> = Mutex::new((1920, 1080));
     static ref TUNNEL_PENDING: Mutex<HashMap<String, (Instant, TcpStream, bool)>> = Mutex::new(HashMap::new());
     static ref TUNNEL_ACTIVE: Mutex<HashMap<String, ActiveTunnel>> = Mutex::new(HashMap::new());
@@ -73,6 +122,37 @@ lazy_static::lazy_static! {
 
 static STARTED: Once = Once::new();
 static ACTIVE_STREAMS: AtomicUsize = AtomicUsize::new(0);
+static WEB_CM_ID: AtomicI32 = AtomicI32::new(-1);
+
+/// Called by the CM Accept/Reject buttons through `cm_login_res`.
+/// Returns true when this id belongs to a pending Web login.
+pub fn resolve_web_login(cm_id: i32, approved: bool) -> bool {
+    let token = WEB_LOGIN_IDS.lock().unwrap().remove(&cm_id);
+    let Some(token) = token else {
+        return false;
+    };
+    let pending = WEB_PENDING.lock().unwrap().remove(&token);
+    if let Some(p) = pending {
+        if approved {
+            WEB_SESSIONS.lock().unwrap().insert(
+                token.clone(),
+                WebSession {
+                    stream_key: p.stream_key,
+                    last_active: Instant::now(),
+                    last_input_seq: 0,
+                },
+            );
+        }
+    }
+    let evt = serde_json::json!({
+        "name": "on_client_remove",
+        "id": cm_id.to_string(),
+        "close": "true",
+    })
+    .to_string();
+    push_cm_event(evt);
+    true
+}
 
 fn current_web_avi_port() -> u16 {
     Config::get_option("web-avi-port")
@@ -397,6 +477,7 @@ async fn handle_http_conn(
         }
         ("GET", "/api/challenge") => handle_challenge(&mut stream).await,
         ("POST", "/api/auth") => handle_auth(&mut stream, &body).await,
+        ("GET", "/api/auth_status") => handle_auth_status(&mut stream, query).await,
         ("GET", "/live.avi") => handle_live_avi(stream, query).await,
         ("GET", p) if p.starts_with("/s/") && p.ends_with("/live.avi") => {
             handle_live_avi_path(stream, p).await
@@ -715,8 +796,8 @@ async fn handle_challenge(stream: &mut TcpStream) -> std::io::Result<()> {
     let mut raw = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut raw);
     let nonce = to_hex(&raw);
-    let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
-    let has_password = decode_permanent_password_h1_from_storage(&storage).is_some();
+    let (storage, salt) = get_web_password_storage_and_salt();
+    let has_password = from_hex_32(&storage).is_some();
 
     {
         let mut map = CHALLENGES.lock().unwrap();
@@ -776,13 +857,13 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
         .await;
     }
 
-    let (storage, _salt) = Config::get_local_permanent_password_storage_and_salt();
-    let Some(stored_h1) = decode_permanent_password_h1_from_storage(&storage) else {
+    let (storage, _salt) = get_web_password_storage_and_salt();
+    let Some(stored_h1) = from_hex_32(&storage) else {
         return send_http_response(
             stream,
             "403 Forbidden",
             "application/json",
-            br#"{"ok":false,"error":"permanent password not set"}"#,
+            br#"{"ok":false,"error":"web password not set"}"#,
         )
         .await;
     };
@@ -832,28 +913,94 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
     rand::thread_rng().fill_bytes(&mut tok_raw);
     let token = to_hex(&tok_raw);
 
-    {
-        let mut sessions = WEB_SESSIONS.lock().unwrap();
-        let now = Instant::now();
-        sessions.retain(|_, s| now.duration_since(s.last_active) < Duration::from_secs(3600));
-        if sessions.len() >= 16 {
-            sessions.clear();
-        }
-        sessions.insert(
-            token.clone(),
-            WebSession {
-                stream_key,
-                last_active: now,
-                last_input_seq: 0,
-            },
-        );
-    }
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let cm_id = WEB_CM_ID.fetch_sub(1, Ordering::SeqCst);
+    WEB_LOGIN_IDS
+        .lock()
+        .unwrap()
+        .insert(cm_id, token.clone());
+    WEB_PENDING.lock().unwrap().insert(
+        token.clone(),
+        PendingWebLogin {
+            stream_key,
+            cm_id,
+            created_at: Instant::now(),
+        },
+    );
+
+    // 复用原生 CM 的授权卡片：Accept/拒绝会通过 cm_login_res 回调到 resolve_web_login。
+    let client = serde_json::json!({
+        "id": cm_id,
+        "authorized": false,
+        "disconnected": false,
+        "is_file_transfer": false,
+        "is_view_camera": false,
+        "is_terminal": false,
+        "port_forward": "",
+        "name": "Web 浏览器",
+        "avatar": "",
+        "peer_id": format!("web:{}", peer),
+        "keyboard": true,
+        "clipboard": false,
+        "audio": false,
+        "file": false,
+        "restart": false,
+        "recording": false,
+        "block_input": false,
+        "privacy_mode": false,
+        "from_switch": false,
+        "in_voice_call": false,
+        "incoming_voice_call": false,
+    })
+    .to_string();
+    let evt = serde_json::json!({
+        "name": "add_connection",
+        "client": client,
+    })
+    .to_string();
+    push_cm_event(evt);
 
     let resp = serde_json::json!({
         "ok": true,
         "token": token,
     })
     .to_string();
+    send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
+}
+
+async fn handle_auth_status(stream: &mut TcpStream, query: &str) -> std::io::Result<()> {
+    let token = parse_query_param(query, "token").unwrap_or("");
+    let status = {
+        let mut pending = WEB_PENDING.lock().unwrap();
+        let now = Instant::now();
+        let expired: Vec<i32> = pending
+            .iter()
+            .filter(|(_, p)| now.duration_since(p.created_at) >= Duration::from_secs(120))
+            .map(|(_, p)| p.cm_id)
+            .collect();
+        for id in expired {
+            WEB_LOGIN_IDS.lock().unwrap().remove(&id);
+            let evt = serde_json::json!({
+                "name": "on_client_remove",
+                "id": id.to_string(),
+                "close": "true",
+            })
+            .to_string();
+            push_cm_event(evt);
+        }
+        pending.retain(|_, p| now.duration_since(p.created_at) < Duration::from_secs(120));
+        if pending.contains_key(token) {
+            "pending"
+        } else if WEB_SESSIONS.lock().unwrap().contains_key(token) {
+            "approved"
+        } else {
+            "rejected"
+        }
+    };
+    let resp = serde_json::json!({ "status": status }).to_string();
     send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
 }
 
