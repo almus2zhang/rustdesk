@@ -150,14 +150,8 @@ pub fn set_web_password(password: &str) {
             .build();
         if let Ok(rt) = rt {
             rt.block_on(async move {
-                if let Ok(mut c) = crate::ipc::connect(1000, "").await {
-                    let _ = c
-                        .send_config("web-password-h1", h1_hex)
-                        .await;
-                    let _ = c
-                        .send_config("web-password-salt", salt)
-                        .await;
-                }
+                let _ = crate::ipc::set_config_async("web-password-h1", h1_hex).await;
+                let _ = crate::ipc::set_config_async("web-password-salt", salt).await;
             });
         }
     });
