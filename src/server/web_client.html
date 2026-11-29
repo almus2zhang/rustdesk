@@ -665,7 +665,7 @@ canvas.addEventListener('touchcancel', () => {
 });
 
 function handleKeyEvt(e, down) {
-  if (e.target === pwdInput) return;
+  if (e.target === pwdInput || e.target === totpInput) return;
   if (e.target === kbInput) {
     const special = ['Backspace','Enter','Escape','Tab','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'];
     if (!special.includes(e.key)) return;

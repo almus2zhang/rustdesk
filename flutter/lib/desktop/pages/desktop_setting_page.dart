@@ -1869,7 +1869,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                   icon: Icons.password_outlined,
                   title: 'Web 访问密码',
                   trailing: Text(
-                    bind.mainGetCommon(key: 'web-password-set') == 'true'
+                    bind.mainGetCommonSync(key: 'web-password-set') == 'true'
                         ? '已设置'
                         : '未设置',
                     style: const TextStyle(fontSize: 12, color: Colors.grey),

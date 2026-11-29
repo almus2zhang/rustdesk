@@ -17,8 +17,6 @@ import android.content.ClipboardManager
 import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.util.Log
 import android.hardware.usb.UsbManager
 import android.hardware.usb.UsbAccessory
@@ -81,7 +79,6 @@ class MainActivity : FlutterActivity() {
         val rdClipboardManager: RdClipboardManager?
             get() = _rdClipboardManager;
         var pendingUsbAttachMap: Map<String, String>? = null
-        var pendingShareFiles: List<String>? = null
     }
 
     private val channelTag = "mChannel"
@@ -242,13 +239,6 @@ class MainActivity : FlutterActivity() {
                 flutterMethodChannel?.invokeMethod("on_usb_accessory_attached", map)
             }
         }
-        pendingShareFiles?.let {
-            val paths = it
-            pendingShareFiles = null
-            activity.runOnUiThread {
-                flutterMethodChannel?.invokeMethod("on_share_files", paths)
-            }
-        }
         thread {
             try {
                 setCodecInfo()
@@ -383,7 +373,6 @@ class MainActivity : FlutterActivity() {
             FFI.setClipboardManager(_rdClipboardManager!!)
         }
         handleUsbIntent(intent)
-        handleShareIntent(intent)
         val filter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
         registerReceiver(usbReceiver, filter)
     }
@@ -392,7 +381,6 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleUsbIntent(intent)
-        handleShareIntent(intent)
     }
 
     private fun handleUsbIntent(intent: Intent?) {
@@ -422,72 +410,6 @@ class MainActivity : FlutterActivity() {
                 pendingUsbAttachMap = map
             }
         }
-    }
-
-    private fun handleShareIntent(intent: Intent?) {
-        if (intent == null) return
-        val action = intent.action
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
-
-        val paths = ArrayList<String>()
-        fun collect(uri: Uri?) {
-            if (uri == null) return
-            val path = uriToPath(uri)
-            if (path != null) paths.add(path)
-        }
-
-        if (action == Intent.ACTION_SEND_MULTIPLE) {
-            val uris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-            uris?.forEach { collect(it) }
-        } else {
-            collect(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
-        }
-
-        if (paths.isEmpty()) return
-        Log.i(logTag, "Share files to RustDesk: $paths")
-        if (flutterMethodChannel != null) {
-            activity.runOnUiThread {
-                flutterMethodChannel?.invokeMethod("on_share_files", paths)
-            }
-        } else {
-            pendingShareFiles = paths
-        }
-    }
-
-    private fun uriToPath(uri: Uri): String? {
-        if (uri.scheme == "file") return uri.path
-        if (uri.scheme == "content") {
-            try {
-                val proj = arrayOf(android.provider.MediaStore.MediaColumns.DATA)
-                contentResolver.query(uri, proj, null, null, null)?.use { c ->
-                    if (c.moveToFirst()) {
-                        val idx = c.getColumnIndex(android.provider.MediaStore.MediaColumns.DATA)
-                        if (idx >= 0) {
-                            val p = c.getString(idx)
-                            if (p != null && java.io.File(p).exists()) return p
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(logTag, "resolve _data failed: ${e.message}")
-            }
-            try {
-                val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    if (c.moveToFirst()) {
-                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) c.getString(idx) else null
-                    } else null
-                } ?: "shared_file"
-                val out = java.io.File(cacheDir, "share_$name")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    out.outputStream().use { output -> input.copyTo(output) }
-                }
-                return out.absolutePath
-            } catch (e: Exception) {
-                Log.w(logTag, "copy share stream failed: ${e.message}")
-            }
-        }
-        return null
     }
 
     override fun onDestroy() {

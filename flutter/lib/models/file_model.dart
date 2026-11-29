@@ -194,42 +194,6 @@ class FileModel {
     }
   }
 
-  Future<void> sendSharedFilesToPeer(List<String> files) async {
-    if (files.isEmpty) return;
-    final connSessionId = bind.sessionGetConnSessionId(sessionId: sessionId);
-    if (connSessionId.isEmpty) {
-      showToast('无连接');
-      return;
-    }
-    final pi = parent.target?.ffiModel.pi;
-    final username = pi?.username ?? '';
-    final platform = (pi?.platform ?? '').toLowerCase();
-    final isWin = platform.contains('windows');
-    final destDir = isWin
-        ? 'C:\\Users\\$username\\Downloads'
-        : '/home/$username/Downloads';
-    for (final f in files) {
-      final name = f.split(RegExp(r'[/\\]')).last;
-      final entry = Entry()
-        ..path = f
-        ..name = name
-        ..entryType = 0
-        ..size = 0;
-      final jobId = jobController.addTransferJob(entry, false);
-      bind.sessionSendFiles(
-        sessionId: sessionId,
-        actId: jobId,
-        path: f,
-        to: PathUtil.join(destDir, name, isWin),
-        fileNum: 0,
-        includeHidden: false,
-        isRemote: false,
-        isDir: false,
-      );
-      showToast('正在发送 $name → 被控端');
-    }
-  }
-
   void receiveFileDir(Map<String, dynamic> evt) {
     if (evt['is_local'] == "false") {
       // init remote home, the remote connection will send one dir event when established. TODO opt
