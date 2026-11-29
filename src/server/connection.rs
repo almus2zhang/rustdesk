@@ -82,10 +82,6 @@ lazy_static::lazy_static! {
         let (tx, _) = tokio::sync::broadcast::channel(16);
         tx
     };
-    static ref REQUEST_FILES_FROM_CLIENT_TX: tokio::sync::broadcast::Sender<(Option<i32>, String)> = {
-        let (tx, _) = tokio::sync::broadcast::channel(16);
-        tx
-    };
 }
 
 static LOOPBACK_CONN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -671,7 +667,6 @@ impl Connection {
         }
 
         let mut rx_send_files = SEND_FILES_TO_CLIENTS_TX.subscribe();
-        let mut rx_request_files = REQUEST_FILES_FROM_CLIENT_TX.subscribe();
 
         loop {
             tokio::select! {
@@ -711,25 +706,6 @@ impl Connection {
                             msg_out.set_message_box(res);
                             conn.send(msg_out).await;
                         }
-                    }
-                }
-
-                Ok((target_conn_id, dir)) = rx_request_files.recv() => {
-                    if target_conn_id.map_or(true, |id| id == conn.inner.id())
-                        && conn.authorized
-                        && conn.file
-                        && conn.port_forward_socket.is_none()
-                    {
-                        let mut msg_out = Message::new();
-                        let res = MessageBox {
-                            msgtype: "request_files_from_client".to_owned(),
-                            title: "".to_owned(),
-                            text: dir,
-                            link: "".to_owned(),
-                            ..Default::default()
-                        };
-                        msg_out.set_message_box(res);
-                        conn.send(msg_out).await;
                     }
                 }
 
@@ -5726,10 +5702,6 @@ impl Connection {
 
     pub fn send_files_to_client(conn_id: Option<i32>, paths: Vec<String>) {
         let _ = SEND_FILES_TO_CLIENTS_TX.send((conn_id, paths));
-    }
-
-    pub fn request_files_from_client(conn_id: Option<i32>, dir: String) {
-        let _ = REQUEST_FILES_FROM_CLIENT_TX.send((conn_id, dir));
     }
 
     #[cfg(windows)]

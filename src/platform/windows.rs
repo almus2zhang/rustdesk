@@ -5766,40 +5766,6 @@ pub fn unregister_send_to_client_context_menu() {
     }
 }
 
-pub fn register_get_from_client_context_menu() {
-    let exe_path = match std::env::current_exe() {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(_) => return,
-    };
-    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    let menu_label = "从 RustDesk 客户端获取文件";
-    let icon_val = format!("{},0", exe_path);
-    let cmd_val = format!("\"{}\" --get-from-client \"%1\"", exe_path);
-
-    for base in [
-        r"Software\Classes\Directory\shell\GetFromRustDesk",
-        r"Software\Classes\Directory\Background\shell\GetFromRustDesk",
-    ] {
-        if let Ok((key, _)) = hkcu.create_subkey(base) {
-            let _ = key.set_value("", &menu_label);
-            let _ = key.set_value("Icon", &icon_val);
-            if let Ok((cmd_key, _)) = key.create_subkey("command") {
-                let _ = cmd_key.set_value("", &cmd_val);
-            }
-        }
-    }
-}
-
-pub fn unregister_get_from_client_context_menu() {
-    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    for base in [
-        r"Software\Classes\Directory\shell\GetFromRustDesk",
-        r"Software\Classes\Directory\Background\shell\GetFromRustDesk",
-    ] {
-        let _ = hkcu.delete_subkey_all(base);
-    }
-}
-
 /// Shows a native Windows popup menu at the cursor position to pick a connected
 /// remote client. Returns `Some(conn_id)` for the selected client, or `None` if
 /// cancelled or no clients are connected.

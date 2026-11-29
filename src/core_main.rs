@@ -207,8 +207,6 @@ pub fn core_main() -> Option<Vec<String>> {
             if args[0] == "--uninstall" {
                 #[cfg(windows)]
                 platform::unregister_send_to_client_context_menu();
-                #[cfg(windows)]
-                platform::unregister_get_from_client_context_menu();
                 if let Err(err) = platform::uninstall_me(true) {
                     log::error!("Failed to uninstall: {}", err);
                 }
@@ -400,8 +398,6 @@ pub fn core_main() -> Option<Vec<String>> {
         } else if args[0] == "--tray" {
             #[cfg(windows)]
             crate::platform::register_send_to_client_context_menu();
-            #[cfg(windows)]
-            crate::platform::register_get_from_client_context_menu();
             if !crate::check_process("--tray", true) {
                 crate::tray::start_tray();
             }
@@ -431,25 +427,6 @@ pub fn core_main() -> Option<Vec<String>> {
             if args.len() > 1 {
                 let paths: Vec<String> = args[1..].to_vec();
                 hbb_common::allow_err!(crate::ipc::send_files_to_clients(None, paths));
-            }
-            return None;
-        } else if args[0] == "--get-from-client" {
-            #[cfg(target_os = "windows")]
-            if args.len() > 1 {
-                let dir = args[1].clone();
-                match crate::ipc::list_send_file_clients() {
-                    Ok(clients) => {
-                        if let Some(conn_id) = crate::platform::select_send_file_client(&clients) {
-                            hbb_common::allow_err!(crate::ipc::request_files_from_client(
-                                Some(conn_id),
-                                dir
-                            ));
-                        }
-                    }
-                    Err(err) => {
-                        log::error!("Failed to list send file clients: {}", err);
-                    }
-                }
             }
             return None;
         } else if args[0] == "--install-service" {

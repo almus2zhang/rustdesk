@@ -1371,8 +1371,6 @@ class FfiModel with ChangeNotifier {
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
     } else if (type == 'send_files_to_client') {
       parent.target?.fileModel.receivePushedFiles(text?.toString() ?? '[]');
-    } else if (type == 'request_files_from_client') {
-      parent.target?.fileModel.requestFilesFromClient(text?.toString() ?? '');
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
     } else if (title == 'Privacy mode') {
