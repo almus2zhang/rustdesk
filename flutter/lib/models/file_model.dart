@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
@@ -160,6 +161,36 @@ class FileModel {
         isDir: isDir,
       );
       showToast('正在接收 $name → Download/RustDesk');
+    }
+  }
+
+  Future<void> requestFilesFromClient(String dir) async {
+    if (isWeb || dir.isEmpty) return;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.any,
+      allowMultiple: true,
+    );
+    final files = result?.files.where((f) => f.path != null).toList() ?? [];
+    if (files.isEmpty) return;
+    for (final f in files) {
+      final name = f.name;
+      final entry = Entry()
+        ..path = f.path!
+        ..name = name
+        ..entryType = 0
+        ..size = f.size;
+      final jobId = jobController.addTransferJob(entry, false);
+      bind.sessionSendFiles(
+        sessionId: sessionId,
+        actId: jobId,
+        path: f.path!,
+        to: PathUtil.join(dir, name, true),
+        fileNum: 0,
+        includeHidden: false,
+        isRemote: false,
+        isDir: false,
+      );
+      showToast('正在发送 $name → 被控端');
     }
   }
 

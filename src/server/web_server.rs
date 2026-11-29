@@ -57,7 +57,9 @@ fn get_web_password_storage_and_salt() -> (String, String) {
 }
 
 pub fn is_web_password_set() -> bool {
+    // 同进程刚设置完时内存里已经有值；跨进程/重启后从文件读。两者任一命中即可。
     from_hex_32(&LocalConfig::get_option_from_file(WEB_PASSWORD_H1_OPTION)).is_some()
+        || from_hex_32(&LocalConfig::get_option(WEB_PASSWORD_H1_OPTION)).is_some()
 }
 
 #[cfg(feature = "flutter")]
