@@ -116,6 +116,21 @@ fn push_cm_event(_evt: String) {}
 
 #[cfg(feature = "flutter")]
 async fn show_web_login_cm(data: crate::ipc::Data) {
+    // Windows: 弹一个独立的 Yes/No 系统窗口，不依赖 CM 窗口状态。
+    // CM 窗口在被控中会被置灰/隐藏，用户可能看不到授权卡片。
+    #[cfg(windows)]
+    if let crate::ipc::Data::Login { id, peer_id, .. } = &data {
+        let cm_id = *id;
+        let peer = peer_id.clone();
+        std::thread::spawn(move || {
+            let text = format!(
+                "有 Web 浏览器请求远程连接本机（{}）。\n\n是否允许该连接？",
+                peer
+            );
+            let approved = crate::platform::message_box_yesno(&text, "RustDesk Web 授权");
+            resolve_web_login(cm_id, approved);
+        });
+    }
     if let Ok(mut c) = crate::ipc::connect(1000, "_cm").await {
         c.send(&data).await.ok();
     }
