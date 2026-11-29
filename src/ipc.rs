@@ -258,6 +258,10 @@ pub enum DataPortableService {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "t", content = "c")]
 pub enum Data {
+    WebLoginRes {
+        id: i32,
+        approved: bool,
+    },
     Login {
         id: i32,
         is_file_transfer: bool,
@@ -679,6 +683,12 @@ impl Drop for CheckIfRestart {
 
 async fn handle(data: Data, stream: &mut Connection) {
     match data {
+        #[cfg(windows)]
+        Data::WebLoginRes { id, approved } => {
+            crate::server::web_server::resolve_web_login(id, approved);
+        }
+        #[cfg(not(windows))]
+        Data::WebLoginRes { .. } => {}
         Data::SystemInfo(_) => {
             let info = format!(
                 "log_path: {}, config: {}, username: {}",

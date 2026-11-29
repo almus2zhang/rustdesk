@@ -66,6 +66,16 @@ fn push_cm_event(evt: String) {
 #[cfg(not(feature = "flutter"))]
 fn push_cm_event(_evt: String) {}
 
+#[cfg(feature = "flutter")]
+async fn show_web_login_cm(data: crate::ipc::Data) {
+    if let Ok(mut c) = crate::ipc::connect(1000, "_cm").await {
+        c.send(&data).await.ok();
+    }
+}
+
+#[cfg(not(feature = "flutter"))]
+async fn show_web_login_cm(_data: crate::ipc::Data) {}
+
 /// Web UI password is independent from the RustDesk permanent password.
 /// Stored as hex(SHA256(password + salt)) in ordinary options.
 pub fn set_web_password(password: &str) {
@@ -931,37 +941,30 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
         },
     );
 
-    // 复用原生 CM 的授权卡片：Accept/拒绝会通过 cm_login_res 回调到 resolve_web_login。
-    let client = serde_json::json!({
-        "id": cm_id,
-        "authorized": false,
-        "disconnected": false,
-        "is_file_transfer": false,
-        "is_view_camera": false,
-        "is_terminal": false,
-        "port_forward": "",
-        "name": "Web 浏览器",
-        "avatar": "",
-        "peer_id": format!("web:{}", peer),
-        "keyboard": true,
-        "clipboard": false,
-        "audio": false,
-        "file": false,
-        "restart": false,
-        "recording": false,
-        "block_input": false,
-        "privacy_mode": false,
-        "from_switch": false,
-        "in_voice_call": false,
-        "incoming_voice_call": false,
+    // 走和原生连接完全相同的 CM 登录请求，确保被控端一定弹出授权卡片；
+    // Accept/拒绝会通过 cm_login_res 回调到 resolve_web_login。
+    show_web_login_cm(crate::ipc::Data::Login {
+        id: cm_id,
+        is_file_transfer: false,
+        is_view_camera: false,
+        is_terminal: false,
+        port_forward: "".to_owned(),
+        peer_id: format!("web:{}", peer),
+        name: "Web 浏览器".to_owned(),
+        avatar: "".to_owned(),
+        authorized: false,
+        keyboard: true,
+        clipboard: false,
+        audio: false,
+        file: false,
+        file_transfer_enabled: false,
+        restart: false,
+        recording: false,
+        block_input: false,
+        privacy_mode: false,
+        from_switch: false,
     })
-    .to_string();
-    let evt = serde_json::json!({
-        "name": "add_connection",
-        "client": client,
-    })
-    .to_string();
-    push_cm_event(evt);
+    .await;
 
     let resp = serde_json::json!({
         "ok": true,

@@ -1851,7 +1851,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               if (!isWeb)
                 listTile(
                   icon: Icons.web_outlined,
-                  title: '开启 Web 加速端 (不影响 avi:)',
+                  title: '开启 Web 端',
                   trailing: Switch(
                     value: bind.mainGetOptionSync(key: 'enable-web-avi') != 'N',
                     onChanged: locked
