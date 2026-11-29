@@ -2262,7 +2262,7 @@ pub fn cm_send_chat(conn_id: i32, msg: String) {
 }
 
 #[cfg(windows)]
-#[tokio::main(flavor = "current_thread")]
+#[hbb_common::tokio::main(flavor = "current_thread")]
 async fn send_web_login_res(conn_id: i32, res: bool) {
     if let Ok(mut c) = crate::ipc::connect(1000, "").await {
         let _ = c
