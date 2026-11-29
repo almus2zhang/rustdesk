@@ -21,7 +21,7 @@ use std::{
 };
 
 use hbb_common::{
-    config::Config,
+    config::{Config, LocalConfig},
     log,
     message_proto::{ControlKey, KeyEvent, MouseEvent},
     rand::{self, RngCore},
@@ -48,14 +48,16 @@ const WEB_PASSWORD_H1_OPTION: &str = "web-password-h1";
 const WEB_PASSWORD_SALT_OPTION: &str = "web-password-salt";
 
 fn get_web_password_storage_and_salt() -> (String, String) {
+    // Read from disk so a password set from another window/process takes effect
+    // without restarting the service.
     (
-        Config::get_option(WEB_PASSWORD_H1_OPTION),
-        Config::get_option(WEB_PASSWORD_SALT_OPTION),
+        LocalConfig::get_option_from_file(WEB_PASSWORD_H1_OPTION),
+        LocalConfig::get_option_from_file(WEB_PASSWORD_SALT_OPTION),
     )
 }
 
 pub fn is_web_password_set() -> bool {
-    from_hex_32(&Config::get_option(WEB_PASSWORD_H1_OPTION)).is_some()
+    from_hex_32(&LocalConfig::get_option_from_file(WEB_PASSWORD_H1_OPTION)).is_some()
 }
 
 #[cfg(feature = "flutter")]
@@ -80,11 +82,11 @@ async fn show_web_login_cm(_data: crate::ipc::Data) {}
 /// Stored as hex(SHA256(password + salt)) in ordinary options.
 pub fn set_web_password(password: &str) {
     if password.is_empty() {
-        Config::set_option(WEB_PASSWORD_H1_OPTION.to_owned(), "".to_owned());
-        Config::set_option(WEB_PASSWORD_SALT_OPTION.to_owned(), "".to_owned());
+        LocalConfig::set_option(WEB_PASSWORD_H1_OPTION.to_owned(), "".to_owned());
+        LocalConfig::set_option(WEB_PASSWORD_SALT_OPTION.to_owned(), "".to_owned());
         return;
     }
-    let mut salt = Config::get_option(WEB_PASSWORD_SALT_OPTION);
+    let mut salt = LocalConfig::get_option(WEB_PASSWORD_SALT_OPTION);
     if salt.is_empty() {
         salt = Config::get_auto_password(6);
     }
@@ -93,8 +95,8 @@ pub fn set_web_password(password: &str) {
     hasher.update(salt.as_bytes());
     let mut h1 = [0u8; 32];
     h1.copy_from_slice(&hasher.finalize());
-    Config::set_option(WEB_PASSWORD_H1_OPTION.to_owned(), to_hex(&h1));
-    Config::set_option(WEB_PASSWORD_SALT_OPTION.to_owned(), salt);
+    LocalConfig::set_option(WEB_PASSWORD_H1_OPTION.to_owned(), to_hex(&h1));
+    LocalConfig::set_option(WEB_PASSWORD_SALT_OPTION.to_owned(), salt);
 }
 
 struct ChallengeEntry {
@@ -112,6 +114,32 @@ struct PendingWebLogin {
     stream_key: [u8; 32],
     cm_id: i32,
     created_at: Instant,
+    totp_ok: bool,
+    client: String,
+}
+
+const WEB_2FA_TRUSTED_OPTION: &str = "web-2fa-trusted";
+
+fn web_client_key(peer: &str) -> String {
+    peer.rsplit_once(':')
+        .map(|(host, _)| host.to_owned())
+        .unwrap_or_else(|| peer.to_owned())
+}
+
+fn is_web_2fa_trusted(client: &str) -> bool {
+    LocalConfig::get_option_from_file(WEB_2FA_TRUSTED_OPTION)
+        .split(',')
+        .any(|x| x == client)
+}
+
+fn trust_web_2fa(client: &str) {
+    let mut list: Vec<String> = LocalConfig::get_option_from_file(WEB_2FA_TRUSTED_OPTION)
+        .split(',')
+        .filter(|x| !x.is_empty() && *x != client)
+        .map(|x| x.to_owned())
+        .collect();
+    list.push(client.to_owned());
+    LocalConfig::set_option(WEB_2FA_TRUSTED_OPTION.to_owned(), list.join(","));
 }
 
 #[derive(Clone)]
@@ -487,6 +515,7 @@ async fn handle_http_conn(
         }
         ("GET", "/api/challenge") => handle_challenge(&mut stream).await,
         ("POST", "/api/auth") => handle_auth(&mut stream, &body).await,
+        ("POST", "/api/verify_2fa") => handle_verify_2fa(&mut stream, &body).await,
         ("GET", "/api/auth_status") => handle_auth_status(&mut stream, query).await,
         ("GET", "/live.avi") => handle_live_avi(stream, query).await,
         ("GET", p) if p.starts_with("/s/") && p.ends_with("/live.avi") => {
@@ -899,17 +928,27 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
         .await;
     }
 
-    if let Some(totp) = crate::auth_2fa::get_2fa(None) {
-        let code = req.totp.trim();
-        let ok_2fa = !code.is_empty() && totp.check_current(code).unwrap_or(false);
-        if !ok_2fa {
-            return send_http_response(
-                stream,
-                "401 Unauthorized",
-                "application/json",
-                r#"{"ok":false,"error":"2FA 验证码错误或未填写"}"#.as_bytes(),
-            )
-            .await;
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let client = web_client_key(&peer);
+    let need_2fa = crate::auth_2fa::get_2fa(None).is_some() && !is_web_2fa_trusted(&client);
+    let mut totp_ok = !need_2fa;
+    if need_2fa && !req.totp.trim().is_empty() {
+        if let Some(totp) = crate::auth_2fa::get_2fa(None) {
+            if totp.check_current(req.totp.trim()).unwrap_or(false) {
+                totp_ok = true;
+                trust_web_2fa(&client);
+            } else {
+                return send_http_response(
+                    stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    r#"{"ok":false,"error":"2FA 验证码错误"}"#.as_bytes(),
+                )
+                .await;
+            }
         }
     }
 
@@ -923,55 +962,153 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
     rand::thread_rng().fill_bytes(&mut tok_raw);
     let token = to_hex(&tok_raw);
 
-    let peer = stream
-        .peer_addr()
-        .map(|a| a.to_string())
-        .unwrap_or_default();
-    let cm_id = WEB_CM_ID.fetch_sub(1, Ordering::SeqCst);
-    WEB_LOGIN_IDS
-        .lock()
-        .unwrap()
-        .insert(cm_id, token.clone());
+    let cm_id = if totp_ok {
+        WEB_CM_ID.fetch_sub(1, Ordering::SeqCst)
+    } else {
+        0
+    };
+    if totp_ok {
+        WEB_LOGIN_IDS
+            .lock()
+            .unwrap()
+            .insert(cm_id, token.clone());
+    }
     WEB_PENDING.lock().unwrap().insert(
         token.clone(),
         PendingWebLogin {
             stream_key,
             cm_id,
             created_at: Instant::now(),
+            totp_ok,
+            client: client.clone(),
         },
     );
 
-    // 走和原生连接完全相同的 CM 登录请求，确保被控端一定弹出授权卡片；
-    // Accept/拒绝会通过 cm_login_res 回调到 resolve_web_login。
-    show_web_login_cm(crate::ipc::Data::Login {
-        id: cm_id,
-        is_file_transfer: false,
-        is_view_camera: false,
-        is_terminal: false,
-        port_forward: "".to_owned(),
-        peer_id: format!("web:{}", peer),
-        name: "Web 浏览器".to_owned(),
-        avatar: "".to_owned(),
-        authorized: false,
-        keyboard: true,
-        clipboard: false,
-        audio: false,
-        file: false,
-        file_transfer_enabled: false,
-        restart: false,
-        recording: false,
-        block_input: false,
-        privacy_mode: false,
-        from_switch: false,
-    })
-    .await;
+    // 二次认证通过后才弹出 CM 授权卡片，避免密码还没验证就让被控端确认。
+    if totp_ok {
+        show_web_login_cm(crate::ipc::Data::Login {
+            id: cm_id,
+            is_file_transfer: false,
+            is_view_camera: false,
+            is_terminal: false,
+            port_forward: "".to_owned(),
+            peer_id: format!("web:{}", peer),
+            name: "Web 浏览器".to_owned(),
+            avatar: "".to_owned(),
+            authorized: false,
+            keyboard: true,
+            clipboard: false,
+            audio: false,
+            file: false,
+            file_transfer_enabled: false,
+            restart: false,
+            recording: false,
+            block_input: false,
+            privacy_mode: false,
+            from_switch: false,
+        })
+        .await;
+    }
 
     let resp = serde_json::json!({
         "ok": true,
         "token": token,
+        "need_2fa": !totp_ok,
     })
     .to_string();
     send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
+}
+
+async fn handle_verify_2fa(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct VerifyReq {
+        token: String,
+        totp: String,
+    }
+    let req: VerifyReq = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => {
+            return send_http_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"invalid json"}"#,
+            )
+            .await;
+        }
+    };
+
+    let Some(totp) = crate::auth_2fa::get_2fa(None) else {
+        return send_http_response(
+            stream,
+            "200 OK",
+            "application/json",
+            br#"{"ok":true}"#,
+        )
+        .await;
+    };
+    if !totp.check_current(req.totp.trim()).unwrap_or(false) {
+        return send_http_response(
+            stream,
+            "401 Unauthorized",
+            "application/json",
+            r#"{"ok":false,"error":"2FA 验证码错误"}"#.as_bytes(),
+        )
+        .await;
+    }
+
+    let info = {
+        let pending = WEB_PENDING.lock().unwrap();
+        pending.get(&req.token).map(|p| (p.totp_ok, p.client.clone()))
+    };
+    let Some((already_ok, client)) = info else {
+        return send_http_response(
+            stream,
+            "404 Not Found",
+            "application/json",
+            br#"{"ok":false,"error":"login expired"}"#,
+        )
+        .await;
+    };
+    if !already_ok {
+        trust_web_2fa(&client);
+        let cm_id = WEB_CM_ID.fetch_sub(1, Ordering::SeqCst);
+        {
+            let mut pending = WEB_PENDING.lock().unwrap();
+            if let Some(p) = pending.get_mut(&req.token) {
+                p.totp_ok = true;
+                p.cm_id = cm_id;
+            }
+        }
+        WEB_LOGIN_IDS
+            .lock()
+            .unwrap()
+            .insert(cm_id, req.token.clone());
+        show_web_login_cm(crate::ipc::Data::Login {
+            id: cm_id,
+            is_file_transfer: false,
+            is_view_camera: false,
+            is_terminal: false,
+            port_forward: "".to_owned(),
+            peer_id: format!("web:{}", client),
+            name: "Web 浏览器".to_owned(),
+            avatar: "".to_owned(),
+            authorized: false,
+            keyboard: true,
+            clipboard: false,
+            audio: false,
+            file: false,
+            file_transfer_enabled: false,
+            restart: false,
+            recording: false,
+            block_input: false,
+            privacy_mode: false,
+            from_switch: false,
+        })
+        .await;
+    }
+
+    send_http_response(stream, "200 OK", "application/json", br#"{"ok":true}"#).await
 }
 
 async fn handle_auth_status(stream: &mut TcpStream, query: &str) -> std::io::Result<()> {
@@ -982,6 +1119,7 @@ async fn handle_auth_status(stream: &mut TcpStream, query: &str) -> std::io::Res
         let expired: Vec<i32> = pending
             .iter()
             .filter(|(_, p)| now.duration_since(p.created_at) >= Duration::from_secs(120))
+            .filter(|(_, p)| p.cm_id > 0)
             .map(|(_, p)| p.cm_id)
             .collect();
         for id in expired {
@@ -995,8 +1133,12 @@ async fn handle_auth_status(stream: &mut TcpStream, query: &str) -> std::io::Res
             push_cm_event(evt);
         }
         pending.retain(|_, p| now.duration_since(p.created_at) < Duration::from_secs(120));
-        if pending.contains_key(token) {
-            "pending"
+        if let Some(p) = pending.get(token) {
+            if !p.totp_ok {
+                "need_2fa"
+            } else {
+                "pending"
+            }
         } else if WEB_SESSIONS.lock().unwrap().contains_key(token) {
             "approved"
         } else {

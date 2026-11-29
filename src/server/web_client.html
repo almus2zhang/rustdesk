@@ -192,6 +192,7 @@ const pwdInput = document.getElementById('pwd');
 const loginBtn = document.getElementById('login-btn');
 const loginErr = document.getElementById('login-err');
 const loginStatus = document.getElementById('login-status');
+let totpPending = false;
 const canvas = document.getElementById('screen');
 const ctx = canvas.getContext('2d');
 const statEl = document.getElementById('stat');
@@ -199,10 +200,6 @@ const kbInput = document.getElementById('kb-input');
 
 const totpWrap = document.getElementById('totp-wrap');
 const totpInput = document.getElementById('totp');
-
-fetch('/api/challenge').then(r => r.json()).then(ch => {
-  if (ch && ch.require_2fa) totpWrap.style.display = 'block';
-}).catch(() => {});
 
 async function waitForApproval(token) {
   for (let i = 0; i < 120; i++) {
@@ -219,6 +216,40 @@ async function waitForApproval(token) {
   return false;
 }
 
+async function waitAndStart() {
+  loginStatus.textContent = '等待被控端授权…';
+  const approved = await waitForApproval(sessionToken);
+  loginStatus.style.display = 'none';
+  if (!approved) throw new Error('连接被拒绝或授权超时');
+  loginWrap.style.display = 'none';
+  viewerWrap.style.display = 'flex';
+  startStream();
+}
+
+async function verify2fa() {
+  const code = totpInput.value.trim();
+  if (!code) { loginErr.textContent = '请输入 6 位 2FA 动态验证码'; return; }
+  loginBtn.disabled = true;
+  loginErr.textContent = '';
+  try {
+    const r = await fetch('/api/verify_2fa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: sessionToken, totp: code })
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || '二次认证失败');
+    totpPending = false;
+    totpWrap.style.display = 'none';
+    await waitAndStart();
+  } catch (e) {
+    loginStatus.style.display = 'none';
+    loginErr.textContent = e.message || String(e);
+  } finally {
+    loginBtn.disabled = false;
+  }
+}
+
 async function doLogin() {
   const pwd = pwdInput.value;
   if (!pwd) { loginErr.textContent = '请输入密码'; return; }
@@ -231,13 +262,6 @@ async function doLogin() {
     if (!chRes.ok) throw new Error('获取质询失败: ' + chRes.status);
     const ch = await chRes.json();
     if (!ch.has_password) throw new Error('服务端未设置 Web 访问密码，无法登录');
-    if (ch.require_2fa) {
-      totpWrap.style.display = 'block';
-      if (!totpInput.value.trim()) {
-        totpInput.focus();
-        throw new Error('请输入 6 位 2FA 动态验证码');
-      }
-    }
     const h1Input = enc.encode(pwd + ch.salt);
     const h1 = Sha256.hash(h1Input);
     const nonceBytes = enc.encode(ch.nonce);
@@ -257,14 +281,14 @@ async function doLogin() {
     streamKey = Sha256.hash(skSrc);
 
     loginErr.textContent = '';
-    loginStatus.textContent = '等待被控端授权…';
-    const approved = await waitForApproval(sessionToken);
-    loginStatus.style.display = 'none';
-    if (!approved) throw new Error('连接被拒绝或授权超时');
-
-    loginWrap.style.display = 'none';
-    viewerWrap.style.display = 'flex';
-    startStream();
+    if (auth.need_2fa) {
+      totpPending = true;
+      totpWrap.style.display = 'block';
+      loginStatus.textContent = '密码正确，请输入二次认证验证码';
+      totpInput.focus();
+      return;
+    }
+    await waitAndStart();
   } catch (e) {
     loginStatus.style.display = 'none';
     loginErr.textContent = e.message || String(e);
@@ -275,7 +299,7 @@ async function doLogin() {
 
 loginBtn.onclick = doLogin;
 pwdInput.onkeydown = (e) => { if (e.key === 'Enter') doLogin(); };
-totpInput.onkeydown = (e) => { if (e.key === 'Enter') doLogin(); };
+totpInput.onkeydown = (e) => { if (e.key === 'Enter') totpPending ? verify2fa() : doLogin(); };
 
 let showRemoteCursor = true;
 const btnCursor = document.getElementById('btn-cursor');
