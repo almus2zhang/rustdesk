@@ -2022,23 +2022,29 @@ fn dispatch_web_input(val: &serde_json::Value) {
             ) {
                 let px = (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
                 let py = (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
-                let mut move_evt = MouseEvent::new();
-                move_evt.mask = MOUSE_TYPE_MOVE;
-                move_evt.x = px;
-                move_evt.y = py;
-                handle_mouse(&move_evt, 0, "web".to_owned(), 0, true, false);
-
                 let btn = match val.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
                     "right" => MOUSE_BUTTON_RIGHT,
                     "middle" => MOUSE_BUTTON_WHEEL,
                     _ => MOUSE_BUTTON_LEFT,
                 };
-                let mut down_evt = MouseEvent::new();
-                down_evt.mask = (btn << 3) | MOUSE_TYPE_DOWN;
-                handle_mouse(&down_evt, 0, "web".to_owned(), 0, true, false);
-                let mut up_evt = MouseEvent::new();
-                up_evt.mask = (btn << 3) | MOUSE_TYPE_UP;
-                handle_mouse(&up_evt, 0, "web".to_owned(), 0, true, false);
+                // Run on a dedicated thread so we can insert real delays between
+                // move/down/up. A zero-gap down+up is misread by some UI (e.g. the
+                // Start menu) as a double toggle -> opens then instantly closes.
+                std::thread::spawn(move || {
+                    let mut move_evt = MouseEvent::new();
+                    move_evt.mask = MOUSE_TYPE_MOVE;
+                    move_evt.x = px;
+                    move_evt.y = py;
+                    handle_mouse(&move_evt, 0, "web".to_owned(), 0, true, false);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    let mut down_evt = MouseEvent::new();
+                    down_evt.mask = (btn << 3) | MOUSE_TYPE_DOWN;
+                    handle_mouse(&down_evt, 0, "web".to_owned(), 0, true, false);
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    let mut up_evt = MouseEvent::new();
+                    up_evt.mask = (btn << 3) | MOUSE_TYPE_UP;
+                    handle_mouse(&up_evt, 0, "web".to_owned(), 0, true, false);
+                });
             }
         }
         "wheel" => {

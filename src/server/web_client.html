@@ -645,7 +645,9 @@ window.addEventListener('mousemove', (e) => {
 });
 canvas.onmousedown = (e) => {
   if (Date.now() - lastTouchTime < 700) return;
-  canvas.focus();
+  // Keep keyboard focus on the hidden input so text (incl. IME composition)
+  // flows through the unicode path instead of raw key events.
+  kbInput.focus();
   moveLocalCursor(e.clientX, e.clientY);
   const p = normCoords(e.clientX, e.clientY);
   if (localCursorMode) {
@@ -856,6 +858,9 @@ canvas.addEventListener('touchcancel', () => {
 
 function handleKeyEvt(e, down) {
   if (e.target === pwdInput || e.target === totpInput) return;
+  // Ignore auto-repeat of printable character keys: holding a key fires many
+  // repeat keydown events, which floods the remote with duplicate characters.
+  if (down && e.repeat && typeof e.key === 'string' && e.key.length === 1) return;
   if (e.target === kbInput) {
     const special = ['Backspace','Enter','Escape','Tab','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'];
     if (!special.includes(e.key)) return;
@@ -874,14 +879,29 @@ function handleKeyEvt(e, down) {
 }
 window.addEventListener('keydown', (e) => handleKeyEvt(e, true));
 window.addEventListener('keyup', (e) => handleKeyEvt(e, false));
-kbInput.addEventListener('input', (e) => {
-  const v = kbInput.value;
-  if (v) {
-    for (const ch of v) {
-      sendInput({ type: 'text', text: ch });
-    }
-    kbInput.value = '';
+
+// IME (e.g. Chinese pinyin) composition: don't stream intermediate candidates;
+// send the final text once composition ends.
+let composing = false;
+function flushText(v) {
+  if (!v) return;
+  for (const ch of v) {
+    sendInput({ type: 'text', text: ch });
   }
+}
+kbInput.addEventListener('compositionstart', () => { composing = true; });
+kbInput.addEventListener('compositionend', (e) => {
+  composing = false;
+  const v = (e.data && e.data.length) ? e.data : kbInput.value;
+  flushText(v);
+  kbInput.value = '';
+});
+kbInput.addEventListener('input', (e) => {
+  if (composing) return;
+  if (e.inputType === 'insertCompositionText') return;
+  const v = kbInput.value;
+  flushText(v);
+  kbInput.value = '';
 });
 </script>
 </body>
