@@ -1866,6 +1866,22 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               if (!isWeb) divider,
               if (!isWeb)
                 listTile(
+                  icon: Icons.visibility_outlined,
+                  title: 'Web 只观看模式（禁止 Web 端操控）',
+                  trailing: Switch(
+                    value: bind.mainGetOptionSync(key: 'enable-web-view-only') == 'Y',
+                    onChanged: locked
+                        ? null
+                        : (value) async {
+                            await bind.mainSetOption(
+                                key: 'enable-web-view-only', value: value ? 'Y' : 'N');
+                            setState(() {});
+                          },
+                  ),
+                ),
+              if (!isWeb) divider,
+              if (!isWeb)
+                listTile(
                   icon: Icons.password_outlined,
                   title: 'Web 访问密码',
                   trailing: Text(

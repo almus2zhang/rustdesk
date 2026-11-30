@@ -200,6 +200,7 @@ fn web_client_key(peer: &str) -> String {
         .unwrap_or_else(|| peer.to_owned())
 }
 
+#[allow(dead_code)]
 fn is_web_2fa_trusted(client: &str) -> bool {
     LocalConfig::get_option_from_file(WEB_2FA_TRUSTED_OPTION)
         .split(',')
@@ -278,6 +279,12 @@ fn current_web_avi_port() -> u16 {
 
 fn is_web_ui_enabled() -> bool {
     Config::get_option("enable-web-avi") != "N"
+}
+
+/// When enabled, the Web client is view-only: every interactive request
+/// (input, input_stream) is rejected, so the remote desktop cannot be touched.
+fn is_web_view_only() -> bool {
+    Config::get_option("enable-web-view-only") == "Y"
 }
 
 /// Starts the built-in HTTP `.avi` Web Remote Desktop & tunnel server once.
@@ -510,6 +517,10 @@ async fn handle_http_conn(
         return handle_tunnel_down_sid(stream, sid, true).await;
     }
     if method == "POST" && path == "/api/input_stream" {
+        if is_web_view_only() {
+            return send_http_response(&mut stream, "403 Forbidden", "text/plain", b"View only")
+                .await;
+        }
         let prefix = buf[header_end..].to_vec();
         return handle_input_stream(stream, query, prefix).await;
     }
@@ -602,7 +613,13 @@ async fn handle_http_conn(
             handle_live_avi_path(stream, p).await
         }
         ("GET", "/live.audio") => handle_live_audio(server, stream, query).await,
-        ("POST", "/api/input") => handle_input(&mut stream, query, &body).await,
+        ("POST", "/api/input") => {
+            if is_web_view_only() {
+                send_http_response(&mut stream, "403 Forbidden", "text/plain", b"View only").await
+            } else {
+                handle_input(&mut stream, query, &body).await
+            }
+        }
         _ => {
             send_http_response(&mut stream, "404 Not Found", "text/plain", b"Not Found").await
         }
@@ -930,11 +947,13 @@ async fn handle_challenge(stream: &mut TcpStream) -> std::io::Result<()> {
     }
 
     let require_2fa = crate::auth_2fa::get_2fa(None).is_some();
+    let view_only = is_web_view_only();
     let resp = serde_json::json!({
         "nonce": nonce,
         "salt": salt,
         "has_password": has_password,
         "require_2fa": require_2fa,
+        "view_only": view_only,
     })
     .to_string();
     send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
@@ -1014,21 +1033,17 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
         .map(|a| a.to_string())
         .unwrap_or_default();
     let client = web_client_key(&peer);
-    let need_2fa = crate::auth_2fa::get_2fa(None).is_some() && !is_web_2fa_trusted(&client);
-    let mut totp_ok = !need_2fa;
-    if need_2fa && !req.totp.trim().is_empty() {
+
+    // Password + 2FA entered together. If both match, open directly (no CM
+    // approval). Otherwise (password only, or correct password with wrong
+    // 2FA) fall back to requiring approval on the controlled side.
+    let has_2fa = crate::auth_2fa::get_2fa(None).is_some();
+    let mut fully_authed = false;
+    if has_2fa && !req.totp.trim().is_empty() {
         if let Some(totp) = crate::auth_2fa::get_2fa(None) {
             if totp.check_current(req.totp.trim()).unwrap_or(false) {
-                totp_ok = true;
+                fully_authed = true;
                 trust_web_2fa(&client);
-            } else {
-                return send_http_response(
-                    stream,
-                    "401 Unauthorized",
-                    "application/json",
-                    r#"{"ok":false,"error":"2FA 验证码错误"}"#.as_bytes(),
-                )
-                .await;
             }
         }
     }
@@ -1043,31 +1058,32 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
     rand::thread_rng().fill_bytes(&mut tok_raw);
     let token = to_hex(&tok_raw);
 
-    let cm_id = if totp_ok {
-        WEB_CM_ID.fetch_sub(1, Ordering::SeqCst)
+    if fully_authed {
+        // Strong credentials verified in one step: establish the session now.
+        WEB_SESSIONS.lock().unwrap().insert(
+            token.clone(),
+            WebSession {
+                stream_key,
+                last_active: Instant::now(),
+                last_input_seq: 0,
+            },
+        );
     } else {
-        0
-    };
-    if totp_ok {
-        WEB_LOGIN_IDS
-            .lock()
-            .unwrap()
-            .insert(cm_id, token.clone());
-    }
-    WEB_PENDING.lock().unwrap().insert(
-        token.clone(),
-        PendingWebLogin {
-            stream_key,
-            cm_id,
-            created_at: Instant::now(),
-            totp_ok,
-            client: client.clone(),
-        },
-    );
+        // Weaker credentials: require approval on the controlled side.
+        let cm_id = WEB_CM_ID.fetch_sub(1, Ordering::SeqCst);
+        WEB_LOGIN_IDS.lock().unwrap().insert(cm_id, token.clone());
+        WEB_PENDING.lock().unwrap().insert(
+            token.clone(),
+            PendingWebLogin {
+                stream_key,
+                cm_id,
+                created_at: Instant::now(),
+                totp_ok: true,
+                client: client.clone(),
+            },
+        );
 
-    // 二次认证通过后才弹出 CM 授权卡片，避免密码还没验证就让被控端确认。
-    // 授权弹窗/通知放到后台任务，避免阻塞认证响应（IPC 连接 CM 卡住会导致“正在验证密码”）。
-    if totp_ok {
+        // Non-blocking pop-up; IPC stalls must not block the auth response.
         tokio::spawn(show_web_login_cm(crate::ipc::Data::Login {
             id: cm_id,
             is_file_transfer: false,
@@ -1078,7 +1094,7 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
             name: "Web 浏览器".to_owned(),
             avatar: "".to_owned(),
             authorized: false,
-            keyboard: true,
+            keyboard: !is_web_view_only(),
             clipboard: false,
             audio: true,
             file: false,
@@ -1094,7 +1110,7 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
     let resp = serde_json::json!({
         "ok": true,
         "token": token,
-        "need_2fa": !totp_ok,
+        "need_approval": !fully_authed,
     })
     .to_string();
     send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
@@ -1175,7 +1191,7 @@ async fn handle_verify_2fa(stream: &mut TcpStream, body: &[u8]) -> std::io::Resu
             name: "Web 浏览器".to_owned(),
             avatar: "".to_owned(),
             authorized: false,
-            keyboard: true,
+            keyboard: !is_web_view_only(),
             clipboard: false,
             audio: true,
             file: false,

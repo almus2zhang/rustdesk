@@ -275,6 +275,7 @@ const loginBtn = document.getElementById('login-btn');
 const loginErr = document.getElementById('login-err');
 const loginStatus = document.getElementById('login-status');
 let totpPending = false;
+let viewOnlyMode = false;
 const canvas = document.getElementById('screen');
 const ctx = canvas.getContext('2d');
 const statEl = document.getElementById('stat');
@@ -298,41 +299,41 @@ async function waitForApproval(token) {
   return false;
 }
 
-async function waitAndStart() {
-  loginStatus.textContent = '等待被控端授权…';
-  const approved = await waitForApproval(sessionToken);
-  loginStatus.style.display = 'none';
-  if (!approved) throw new Error('连接被拒绝或授权超时');
-  loginWrap.style.display = 'none';
-  viewerWrap.style.display = 'flex';
-  showLocalCursor(localCursorMode);
-  startStream();
-  startAudio();
-  startInputChannel();
+// Fetch the challenge on load: decide whether to show the 2FA field and whether
+// this host is configured as view-only.
+let bootChallenge = null;
+async function loadChallenge() {
+  try {
+    const r = await fetch('/api/challenge');
+    if (!r.ok) return;
+    bootChallenge = await r.json();
+    viewOnlyMode = !!bootChallenge.view_only;
+    totpWrap.style.display = bootChallenge.require_2fa ? 'block' : 'none';
+    if (viewOnlyMode) {
+      // Disable all interactive controls up front.
+      for (const id of ['btn-cursor', 'btn-kb']) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = true;
+      }
+    }
+  } catch (_) {}
 }
 
-async function verify2fa() {
-  const code = totpInput.value.trim();
-  if (!code) { loginErr.textContent = '请输入 6 位 2FA 动态验证码'; return; }
-  loginBtn.disabled = true;
-  loginErr.textContent = '';
-  try {
-    const r = await fetch('/api/verify_2fa', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: sessionToken, totp: code })
-    });
-    const j = await r.json();
-    if (!r.ok || !j.ok) throw new Error(j.error || '二次认证失败');
-    totpPending = false;
-    totpWrap.style.display = 'none';
-    await waitAndStart();
-  } catch (e) {
+async function waitAndStart(needApproval) {
+  if (needApproval) {
+    loginStatus.textContent = '等待被控端授权…';
+    loginStatus.style.display = 'block';
+    const approved = await waitForApproval(sessionToken);
     loginStatus.style.display = 'none';
-    loginErr.textContent = e.message || String(e);
-  } finally {
-    loginBtn.disabled = false;
+    if (!approved) throw new Error('连接被拒绝或授权超时');
   }
+  loginErr.textContent = '';
+  loginWrap.style.display = 'none';
+  viewerWrap.style.display = 'flex';
+  showLocalCursor(localCursorMode && !viewOnlyMode);
+  startStream();
+  startAudio();
+  if (!viewOnlyMode) startInputChannel();
 }
 
 async function doLogin() {
@@ -343,15 +344,18 @@ async function doLogin() {
   loginStatus.textContent = '正在验证密码…';
   loginStatus.style.display = 'block';
   try {
-    const chRes = await fetch('/api/challenge');
-    if (!chRes.ok) throw new Error('获取质询失败: ' + chRes.status);
-    const ch = await chRes.json();
+    const ch = bootChallenge || await (async () => {
+      const r = await fetch('/api/challenge');
+      if (!r.ok) throw new Error('获取质询失败: ' + r.status);
+      return r.json();
+    })();
     if (!ch.has_password) throw new Error('服务端未设置 Web 访问密码，无法登录');
     const h1Input = enc.encode(pwd + ch.salt);
     const h1 = Sha256.hash(h1Input);
     const nonceBytes = enc.encode(ch.nonce);
     const proof = Sha256.toHex(Sha256.hmac(h1, nonceBytes));
 
+    // Password + 2FA submitted together.
     const authRes = await fetch('/api/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -365,15 +369,8 @@ async function doLogin() {
     skSrc.set(h1); skSrc.set(nonceBytes, h1.length);
     streamKey = Sha256.hash(skSrc);
 
-    loginErr.textContent = '';
-    if (auth.need_2fa) {
-      totpPending = true;
-      totpWrap.style.display = 'block';
-      loginStatus.textContent = '密码正确，请输入二次认证验证码';
-      totpInput.focus();
-      return;
-    }
-    await waitAndStart();
+    // need_approval=false means password+2FA matched -> open directly.
+    await waitAndStart(!!auth.need_approval);
   } catch (e) {
     loginStatus.style.display = 'none';
     loginErr.textContent = e.message || String(e);
@@ -384,7 +381,8 @@ async function doLogin() {
 
 loginBtn.onclick = doLogin;
 pwdInput.onkeydown = (e) => { if (e.key === 'Enter') doLogin(); };
-totpInput.onkeydown = (e) => { if (e.key === 'Enter') totpPending ? verify2fa() : doLogin(); };
+totpInput.onkeydown = (e) => { if (e.key === 'Enter') doLogin(); };
+loadChallenge();
 
 // localCursorMode: move pointer locally, send a single click(position) on press.
 // Otherwise: forward every mousemove and let the server draw the remote cursor.
@@ -550,6 +548,7 @@ function buildInputFrame(obj) {
 }
 
 async function sendInput(obj) {
+  if (viewOnlyMode) return; // view-only: no interaction at all
   if (!sessionToken || !streamKey) return;
   const { frame, body } = buildInputFrame(obj);
   if (inputWriter) {
@@ -632,26 +631,26 @@ function showLocalCursor(show) {
 }
 
 canvas.oncontextmenu = (e) => e.preventDefault();
-canvas.onmousemove = (e) => {
+// Keep the local arrow glued to the real pointer anywhere on the page.
+window.addEventListener('mousemove', (e) => {
   if (Date.now() - lastTouchTime < 700) return;
   moveLocalCursor(e.clientX, e.clientY);
-  if (!localCursorMode) {
+  if (!localCursorMode && viewerWrap.style.display === 'flex') {
     const now = performance.now();
     if (now - lastMoveSent < 20) return;
     lastMoveSent = now;
     const p = normCoords(e.clientX, e.clientY);
     sendInput({ type: 'move', x: p.x, y: p.y });
   }
-};
+});
 canvas.onmousedown = (e) => {
   if (Date.now() - lastTouchTime < 700) return;
   canvas.focus();
   moveLocalCursor(e.clientX, e.clientY);
+  const p = normCoords(e.clientX, e.clientY);
   if (localCursorMode) {
-    const p = normCoords(e.clientX, e.clientY);
     sendInput({ type: 'click', button: btnName(e.button), x: p.x, y: p.y });
   } else {
-    const p = normCoords(e.clientX, e.clientY);
     sendInput({ type: 'down', button: btnName(e.button), x: p.x, y: p.y });
   }
 };
