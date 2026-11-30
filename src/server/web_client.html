@@ -26,8 +26,9 @@ html,body{width:100%;height:100%;background:#0f1117;color:#e6edf3;font-family:-a
 #toolbar select,#toolbar button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:4px 8px;font-size:12px;cursor:pointer}
 #toolbar button:hover{background:#30363d}
 #stage{width:100%;height:100%;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#000;touch-action:none}
-#screen{display:block;max-width:100%;max-height:100%;cursor:default;user-select:none;-webkit-user-select:none}
+#screen{display:block;max-width:100%;max-height:100%;cursor:none;user-select:none;-webkit-user-select:none}
 #kb-input{position:fixed;left:-9999px;top:0;opacity:0;width:1px;height:1px}
+#local-cursor{position:fixed;width:20px;height:20px;pointer-events:none;z-index:15;display:none;transform:translate(-4px,-2px);filter:drop-shadow(0 1px 1px rgba(0,0,0,.6));background-repeat:no-repeat;background-size:contain}
 </style>
 </head>
 <body>
@@ -61,7 +62,8 @@ html,body{width:100%;height:100%;background:#0f1117;color:#e6edf3;font-family:-a
       <option value="15">15 FPS</option>
     </select>
     <button id="btn-reset-zoom" title="重置网页缩放">1:1</button>
-    <button id="btn-cursor" title="切换显示远程光标">光标:开</button>
+    <button id="btn-cursor" title="切换本地光标/跟随模式">光标:本地</button>
+    <button id="btn-mute" title="静音/取消静音">声音:开</button>
     <button id="btn-kb">键盘</button>
     <button id="btn-esc">Esc</button>
     <button id="btn-fs">全屏</button>
@@ -73,6 +75,7 @@ html,body{width:100%;height:100%;background:#0f1117;color:#e6edf3;font-family:-a
     <canvas id="screen" tabindex="0"></canvas>
     <input id="kb-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
   </div>
+  <div id="local-cursor"></div>
 </div>
 
 <script>
@@ -183,8 +186,87 @@ const enc = new TextEncoder();
 let sessionToken = '';
 let streamKey = null;
 let streamAbort = null;
+let audioAbort = null;
+let inputAbort = null;
+let inputWriter = null;
 let screenW = 1920, screenH = 1080;
 let inputSeq = 1;
+
+// ---- Audio playback (PCM frames from /live.audio) ----
+let audioCtx = null;
+let audioGain = null;
+let audioRate = 48000;
+let audioCh = 2;
+let audioNextTime = 0;
+let audioMuted = false;
+
+function ensureAudio(rate, ch) {
+  if (audioCtx && audioRate === rate && audioCh === ch) return;
+  if (audioCtx) { try { audioCtx.close(); } catch (_) {} }
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: rate });
+  audioGain = audioCtx.createGain();
+  audioGain.gain.value = audioMuted ? 0 : 1;
+  audioGain.connect(audioCtx.destination);
+  audioRate = rate;
+  audioCh = ch;
+  audioNextTime = 0;
+  audioCtx.resume().catch(() => {});
+}
+
+function playPCM(f32, rate, ch) {
+  if (!audioCtx || f32.length === 0) return;
+  const frames = Math.floor(f32.length / ch);
+  if (frames <= 0) return;
+  const buf = audioCtx.createBuffer(ch, frames, rate);
+  for (let c = 0; c < ch; c++) {
+    const dst = buf.getChannelData(c);
+    for (let i = 0; i < frames; i++) dst[i] = f32[i * ch + c];
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audioGain);
+  const now = audioCtx.currentTime;
+  if (audioNextTime < now) audioNextTime = now + 0.02; // drop scheduled backlog
+  src.start(audioNextTime);
+  audioNextTime += buf.duration;
+}
+
+async function startAudio() {
+  if (audioAbort) audioAbort.abort();
+  audioAbort = new AbortController();
+  const url = `/live.audio?token=${encodeURIComponent(sessionToken)}`;
+  try {
+    const res = await fetch(url, { signal: audioAbort.signal });
+    if (!res.ok) return;
+    const reader = res.body.getReader();
+    let buf = new Uint8Array(0);
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const next = new Uint8Array(buf.length + value.length);
+      next.set(buf); next.set(value, buf.length);
+      buf = next;
+      while (buf.length >= 8) {
+        const dv = new DataView(buf.buffer, buf.byteOffset, 8);
+        const rate = dv.getUint32(0, true);
+        const ch = dv.getUint16(4, true);
+        const samples = dv.getUint16(6, true);
+        const bytes = samples * ch * 4;
+        if (buf.length < 8 + bytes) break;
+        if (rate > 0 && ch > 0 && samples > 0) {
+          ensureAudio(rate, ch);
+          const f32 = new Float32Array(samples * ch);
+          const fdv = new DataView(buf.buffer, buf.byteOffset + 8, bytes);
+          for (let i = 0; i < samples * ch; i++) f32[i] = fdv.getFloat32(i * 4, true);
+          playPCM(f32, rate, ch);
+        }
+        buf = buf.subarray(8 + bytes);
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') console.warn('audio stream ended:', e);
+  }
+}
 
 const loginWrap = document.getElementById('login-wrap');
 const viewerWrap = document.getElementById('viewer-wrap');
@@ -223,7 +305,10 @@ async function waitAndStart() {
   if (!approved) throw new Error('连接被拒绝或授权超时');
   loginWrap.style.display = 'none';
   viewerWrap.style.display = 'flex';
+  showLocalCursor(localCursorMode);
   startStream();
+  startAudio();
+  startInputChannel();
 }
 
 async function verify2fa() {
@@ -301,11 +386,17 @@ loginBtn.onclick = doLogin;
 pwdInput.onkeydown = (e) => { if (e.key === 'Enter') doLogin(); };
 totpInput.onkeydown = (e) => { if (e.key === 'Enter') totpPending ? verify2fa() : doLogin(); };
 
-let showRemoteCursor = true;
+// localCursorMode: move pointer locally, send a single click(position) on press.
+// Otherwise: forward every mousemove and let the server draw the remote cursor.
+let localCursorMode = true;
+let showRemoteCursor = !localCursorMode;
 const btnCursor = document.getElementById('btn-cursor');
+btnCursor.textContent = '光标:本地';
 btnCursor.onclick = () => {
-  showRemoteCursor = !showRemoteCursor;
-  btnCursor.textContent = showRemoteCursor ? '光标:开' : '光标:关';
+  localCursorMode = !localCursorMode;
+  showRemoteCursor = !localCursorMode;
+  btnCursor.textContent = localCursorMode ? '光标:本地' : '光标:跟随';
+  showLocalCursor(localCursorMode);
   startStream();
 };
 
@@ -325,6 +416,8 @@ async function startStream() {
     let buf = new Uint8Array(0);
     let skippedHeader = false;
     let frameSeq = 0;
+    let lastDrawnSeq = 0;   // 已绘制的最新帧序号，用于丢弃乱序晚到的旧帧
+    let inflight = 0;       // 正在解码的帧数，用于背压丢帧，避免内存堆积
 
     while (true) {
       const { value, done } = await reader.read();
@@ -353,19 +446,27 @@ async function startStream() {
 
         if (len > 0 && w > 0 && h > 0) {
           screenW = w; screenH = h;
-          const nonce12 = new Uint8Array(12);
-          new DataView(nonce12.buffer).setUint32(0, seq, true);
-          const jpgBytes = chacha20Xor(streamKey, 0, nonce12, payload);
-          const blob = new Blob([jpgBytes], { type: 'image/jpeg' });
-          createImageBitmap(blob).then(bmp => {
-            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-              canvas.width = bmp.width;
-              canvas.height = bmp.height;
-              fitCanvasToStage();
-            }
-            ctx.drawImage(bmp, 0, 0);
-            bmp.close();
-          }).catch(() => {});
+          // 只处理比已绘制帧更新且解码未过载的帧：乱序晚到的旧帧直接丢弃，
+          // 解码堆积时也丢帧，避免旧帧覆盖新帧造成画面闪烁/回跳。
+          if (seq > lastDrawnSeq && inflight < 3) {
+            const nonce12 = new Uint8Array(12);
+            new DataView(nonce12.buffer).setUint32(0, seq, true);
+            const jpgBytes = chacha20Xor(streamKey, 0, nonce12, payload);
+            const blob = new Blob([jpgBytes], { type: 'image/jpeg' });
+            inflight++;
+            createImageBitmap(blob).then(bmp => {
+              inflight--;
+              if (seq <= lastDrawnSeq) { bmp.close(); return; }
+              lastDrawnSeq = seq;
+              if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+                canvas.width = bmp.width;
+                canvas.height = bmp.height;
+                fitCanvasToStage();
+              }
+              ctx.drawImage(bmp, 0, 0);
+              bmp.close();
+            }).catch(() => { inflight--; });
+          }
           framesInSec++;
         }
         frameSeq++;
@@ -390,6 +491,11 @@ document.getElementById('sel-quality').onchange = startStream;
 document.getElementById('sel-scale').onchange = startStream;
 document.getElementById('btn-disc').onclick = () => {
   if (streamAbort) streamAbort.abort();
+  if (audioAbort) audioAbort.abort();
+  if (inputAbort) inputAbort.abort();
+  inputWriter = null;
+  showLocalCursor(false);
+  if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
   viewerWrap.style.display = 'none';
   loginWrap.style.display = 'flex';
 };
@@ -418,18 +524,42 @@ document.getElementById('btn-esc').onclick = () => {
   sendInput({ type: 'key', key: 'Escape', code: 'Escape', down: false });
 };
 document.getElementById('btn-kb').onclick = () => kbInput.focus();
+document.getElementById('btn-mute').onclick = (e) => {
+  audioMuted = !audioMuted;
+  if (audioGain) audioGain.gain.value = audioMuted ? 0 : 1;
+  e.target.textContent = audioMuted ? '声音:关' : '声音:开';
+};
 
-async function sendInput(obj) {
-  if (!sessionToken || !streamKey) return;
+function buildInputFrame(obj) {
   const seq = inputSeq++;
   const plain = enc.encode(JSON.stringify(obj));
   const nonce12 = new Uint8Array(12);
   new DataView(nonce12.buffer).setUint32(0, seq, true);
   nonce12[11] = 0x5A;
   const cipher = chacha20Xor(streamKey, 0, nonce12, plain);
+  // Long-connection frame: [seq:u32][len:u32][ciphertext]
+  const frame = new Uint8Array(8 + cipher.length);
+  new DataView(frame.buffer).setUint32(0, seq, true);
+  new DataView(frame.buffer).setUint32(4, cipher.length, true);
+  frame.set(cipher, 8);
+  // Short-connection body: [seq:u32][ciphertext]
   const body = new Uint8Array(4 + cipher.length);
   new DataView(body.buffer).setUint32(0, seq, true);
   body.set(cipher, 4);
+  return { frame, body };
+}
+
+async function sendInput(obj) {
+  if (!sessionToken || !streamKey) return;
+  const { frame, body } = buildInputFrame(obj);
+  if (inputWriter) {
+    try {
+      await inputWriter.write(frame);
+      return;
+    } catch (_) {
+      inputWriter = null;
+    }
+  }
   try {
     await fetch(`/api/input?token=${encodeURIComponent(sessionToken)}`, {
       method: 'POST',
@@ -437,6 +567,44 @@ async function sendInput(obj) {
       body
     });
   } catch (_) {}
+}
+
+// Persistent input channel using a fetch streaming (chunked) request body.
+async function startInputChannel() {
+  if (inputAbort) inputAbort.abort();
+  inputAbort = new AbortController();
+  inputWriter = null;
+  try {
+    const { readable, writable } = new TransformStream();
+    inputWriter = writable.getWriter();
+    // Send a noop frame immediately so the server authorizes and replies with 200,
+    // otherwise the channel stays unconfirmed until the first user click.
+    inputWriter.write(buildInputFrame({ type: 'noop' }).frame).catch(() => {});
+    fetch(`/api/input_stream?token=${encodeURIComponent(sessionToken)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'Transfer-Encoding': 'chunked' },
+      body: readable,
+      duplex: 'half',
+      signal: inputAbort.signal
+    }).then(async (res) => {
+      if (!res.ok) { inputWriter = null; return; }
+      // Keep alive: send a heartbeat frame every 20s, and drain responses.
+      const reader = res.body.getReader();
+      const hb = setInterval(() => {
+        if (!inputWriter) { clearInterval(hb); return; }
+        const f = new Uint8Array(12);
+        new DataView(f.buffer).setUint32(0, 0, true); // seq 0 = heartbeat
+        new DataView(f.buffer).setUint32(4, 4, true);
+        inputWriter.write(f).catch(() => { clearInterval(hb); inputWriter = null; });
+      }, 20000);
+      try { while (true) { const { done } = await reader.read(); if (done) break; } }
+      catch (_) {}
+      clearInterval(hb);
+      inputWriter = null;
+    }).catch(() => { inputWriter = null; });
+  } catch (_) {
+    inputWriter = null;
+  }
 }
 
 function normCoords(clientX, clientY) {
@@ -451,25 +619,48 @@ function btnName(b) { return b === 2 ? 'right' : b === 1 ? 'middle' : 'left'; }
 
 let lastMoveSent = 0;
 let lastTouchTime = 0;
+const localCursorEl = document.getElementById('local-cursor');
+// Arrow cursor drawn inline (avoids external asset).
+localCursorEl.style.backgroundImage = "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'><path d='M2 1 L2 16 L6 12 L9 19 L12 18 L9 11 L15 11 Z' fill='white' stroke='black' stroke-width='1.2'/></svg>\")";
+
+function moveLocalCursor(clientX, clientY) {
+  localCursorEl.style.left = clientX + 'px';
+  localCursorEl.style.top = clientY + 'px';
+}
+function showLocalCursor(show) {
+  localCursorEl.style.display = show ? 'block' : 'none';
+}
+
 canvas.oncontextmenu = (e) => e.preventDefault();
 canvas.onmousemove = (e) => {
   if (Date.now() - lastTouchTime < 700) return;
-  const now = performance.now();
-  if (now - lastMoveSent < 20) return;
-  lastMoveSent = now;
-  const p = normCoords(e.clientX, e.clientY);
-  sendInput({ type: 'move', x: p.x, y: p.y });
+  moveLocalCursor(e.clientX, e.clientY);
+  if (!localCursorMode) {
+    const now = performance.now();
+    if (now - lastMoveSent < 20) return;
+    lastMoveSent = now;
+    const p = normCoords(e.clientX, e.clientY);
+    sendInput({ type: 'move', x: p.x, y: p.y });
+  }
 };
 canvas.onmousedown = (e) => {
   if (Date.now() - lastTouchTime < 700) return;
   canvas.focus();
-  const p = normCoords(e.clientX, e.clientY);
-  sendInput({ type: 'down', button: btnName(e.button), x: p.x, y: p.y });
+  moveLocalCursor(e.clientX, e.clientY);
+  if (localCursorMode) {
+    const p = normCoords(e.clientX, e.clientY);
+    sendInput({ type: 'click', button: btnName(e.button), x: p.x, y: p.y });
+  } else {
+    const p = normCoords(e.clientX, e.clientY);
+    sendInput({ type: 'down', button: btnName(e.button), x: p.x, y: p.y });
+  }
 };
 canvas.onmouseup = (e) => {
   if (Date.now() - lastTouchTime < 700) return;
-  const p = normCoords(e.clientX, e.clientY);
-  sendInput({ type: 'up', button: btnName(e.button), x: p.x, y: p.y });
+  if (!localCursorMode) {
+    const p = normCoords(e.clientX, e.clientY);
+    sendInput({ type: 'up', button: btnName(e.button), x: p.x, y: p.y });
+  }
 };
 canvas.onwheel = (e) => {
   e.preventDefault();

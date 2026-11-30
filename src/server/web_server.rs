@@ -23,7 +23,7 @@ use std::{
 use hbb_common::{
     config::{Config, LocalConfig},
     log,
-    message_proto::{ControlKey, KeyEvent, MouseEvent},
+    message_proto::{message, ControlKey, KeyEvent, MouseEvent},
     rand::{self, RngCore},
     sodiumoxide::utils::memcmp,
     tokio::{
@@ -132,7 +132,8 @@ async fn show_web_login_cm(data: crate::ipc::Data) {
         });
     }
     if let Ok(mut c) = crate::ipc::connect(1000, "_cm").await {
-        c.send(&data).await.ok();
+        // IPC 发送也可能在 CM 繁忙/不消费时阻塞，加超时避免拖死认证请求。
+        let _ = tokio::time::timeout(Duration::from_millis(1500), c.send(&data)).await;
     }
 }
 
@@ -233,6 +234,8 @@ lazy_static::lazy_static! {
 
 static STARTED: Once = Once::new();
 static ACTIVE_STREAMS: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_AUDIO_STREAMS: AtomicUsize = AtomicUsize::new(0);
+const MAX_AUDIO_STREAMS: usize = 4;
 static WEB_CM_ID: AtomicI32 = AtomicI32::new(-1);
 
 /// Called by the CM Accept/Reject buttons through `cm_login_res`.
@@ -506,6 +509,10 @@ async fn handle_http_conn(
         let sid = path.trim_start_matches("/t/").trim_end_matches("/live.avi");
         return handle_tunnel_down_sid(stream, sid, true).await;
     }
+    if method == "POST" && path == "/api/input_stream" {
+        let prefix = buf[header_end..].to_vec();
+        return handle_input_stream(stream, query, prefix).await;
+    }
     if method == "POST" && path == "/tunnel/up.avi" {
         let prefix = buf[header_end..].to_vec();
         return handle_tunnel_up(server, stream, peer, query, prefix).await;
@@ -594,6 +601,7 @@ async fn handle_http_conn(
         ("GET", p) if p.starts_with("/s/") && p.ends_with("/live.avi") => {
             handle_live_avi_path(stream, p).await
         }
+        ("GET", "/live.audio") => handle_live_audio(server, stream, query).await,
         ("POST", "/api/input") => handle_input(&mut stream, query, &body).await,
         _ => {
             send_http_response(&mut stream, "404 Not Found", "text/plain", b"Not Found").await
@@ -1058,8 +1066,9 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
     );
 
     // 二次认证通过后才弹出 CM 授权卡片，避免密码还没验证就让被控端确认。
+    // 授权弹窗/通知放到后台任务，避免阻塞认证响应（IPC 连接 CM 卡住会导致“正在验证密码”）。
     if totp_ok {
-        show_web_login_cm(crate::ipc::Data::Login {
+        tokio::spawn(show_web_login_cm(crate::ipc::Data::Login {
             id: cm_id,
             is_file_transfer: false,
             is_view_camera: false,
@@ -1071,7 +1080,7 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
             authorized: false,
             keyboard: true,
             clipboard: false,
-            audio: false,
+            audio: true,
             file: false,
             file_transfer_enabled: false,
             restart: false,
@@ -1079,8 +1088,7 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
             block_input: false,
             privacy_mode: false,
             from_switch: false,
-        })
-        .await;
+        }));
     }
 
     let resp = serde_json::json!({
@@ -1157,7 +1165,7 @@ async fn handle_verify_2fa(stream: &mut TcpStream, body: &[u8]) -> std::io::Resu
             .lock()
             .unwrap()
             .insert(cm_id, req.token.clone());
-        show_web_login_cm(crate::ipc::Data::Login {
+        tokio::spawn(show_web_login_cm(crate::ipc::Data::Login {
             id: cm_id,
             is_file_transfer: false,
             is_view_camera: false,
@@ -1169,7 +1177,7 @@ async fn handle_verify_2fa(stream: &mut TcpStream, body: &[u8]) -> std::io::Resu
             authorized: false,
             keyboard: true,
             clipboard: false,
-            audio: false,
+            audio: true,
             file: false,
             file_transfer_enabled: false,
             restart: false,
@@ -1177,8 +1185,7 @@ async fn handle_verify_2fa(stream: &mut TcpStream, body: &[u8]) -> std::io::Resu
             block_input: false,
             privacy_mode: false,
             from_switch: false,
-        })
-        .await;
+        }));
     }
 
     send_http_response(stream, "200 OK", "application/json", br#"{"ok":true}"#).await
@@ -1290,6 +1297,19 @@ async fn handle_live_avi_params(
         .await;
     };
 
+    // 限制并发视频流，避免前端频繁重连（切换画质/缩放/光标）时累积
+    // 多个采集线程与屏幕采集器，耗尽资源导致整个 Web 服务无响应。
+    const MAX_ACTIVE_STREAMS: usize = 4;
+    if ACTIVE_STREAMS.load(Ordering::SeqCst) >= MAX_ACTIVE_STREAMS {
+        return send_http_response(
+            &mut stream,
+            "503 Service Unavailable",
+            "text/plain",
+            b"Too many active streams",
+        )
+        .await;
+    }
+
     let header = concat!(
         "HTTP/1.1 200 OK\r\n",
         "Content-Type: video/x-msvideo\r\n",
@@ -1310,14 +1330,183 @@ async fn handle_live_avi_params(
         capture_loop(fps, quality, scale, show_cursor, stream_key, tx, stop_clone);
     });
 
-    while let Some(pkt) = rx.recv().await {
-        if stream.write_all(&pkt).await.is_err() {
-            break;
+    loop {
+        tokio::select! {
+            pkt = rx.recv() => {
+                let Some(pkt) = pkt else { break };
+                if stream.write_all(&pkt).await.is_err() {
+                    break;
+                }
+            }
+            // capture_loop 至少每 2 秒发一次 keepalive；超过 10 秒无输出说明
+            // 采集线程已卡死或退出，主动断开以释放 ACTIVE_STREAMS 名额。
+            _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                break;
+            }
         }
     }
 
     stop_flag.store(true, Ordering::SeqCst);
     ACTIVE_STREAMS.fetch_sub(1, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Audio frame sent to the Web client: [rate:u32][channels:u16][samples:u16][f32 PCM little-endian...].
+/// `samples` is the count per channel.
+async fn handle_live_audio(
+    server: crate::server::ServerPtr,
+    mut stream: TcpStream,
+    query: &str,
+) -> std::io::Result<()> {
+    let token = parse_query_param(query, "token").unwrap_or("");
+    if get_session_key(token).is_none() {
+        return send_http_response(&mut stream, "401 Unauthorized", "text/plain", b"Unauthorized")
+            .await;
+    }
+
+    if ACTIVE_AUDIO_STREAMS.load(Ordering::SeqCst) >= MAX_AUDIO_STREAMS {
+        return send_http_response(
+            &mut stream,
+            "503 Service Unavailable",
+            "text/plain",
+            b"Too many audio streams",
+        )
+        .await;
+    }
+    ACTIVE_AUDIO_STREAMS.fetch_add(1, Ordering::SeqCst);
+
+    let header = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: application/octet-stream\r\n",
+        "Cache-Control: no-cache, no-store, must-revalidate\r\n",
+        "Connection: close\r\n\r\n"
+    );
+    if stream.write_all(header.as_bytes()).await.is_err() {
+        ACTIVE_AUDIO_STREAMS.fetch_sub(1, Ordering::SeqCst);
+        return Ok(());
+    }
+
+    // Subscribe to the audio service exactly like a native client connection does.
+    let (tx_audio, mut rx_audio) = hbb_common::tokio::sync::mpsc::unbounded_channel();
+    let conn_id = server.write().unwrap().get_new_id();
+    let conn = crate::server::ConnInner::new(conn_id, Some(tx_audio), None);
+    server
+        .write()
+        .unwrap()
+        .subscribe(crate::server::audio_service::NAME, conn.clone(), true);
+
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = stop.clone();
+    // Shared format so silence keepalive frames match the negotiated format.
+    let fmt = Arc::new(Mutex::new((48_000u32, 2u16)));
+    let fmt_clone = fmt.clone();
+
+    std::thread::spawn(move || {
+        use magnum_opus::{Channels, Decoder as OpusDecoder};
+        let mut decoder: Option<OpusDecoder> = None;
+        let mut rate: u32 = 48_000;
+        let mut channels: u16 = 2;
+        let mut pcm = vec![0f32; (rate * channels as u32) as usize];
+        while !stop_clone.load(Ordering::SeqCst) {
+            let (_, msg) = match rx_audio.blocking_recv() {
+                Some(m) => m,
+                None => break,
+            };
+            match &msg.union {
+                Some(message::Union::Misc(misc)) if misc.has_audio_format() => {
+                    let f = misc.audio_format();
+                    if f.sample_rate > 0 && f.channels > 0 {
+                        let new_rate = f.sample_rate;
+                        let new_channels = f.channels as u16;
+                        let ch = if new_channels > 1 {
+                            Channels::Stereo
+                        } else {
+                            Channels::Mono
+                        };
+                        match OpusDecoder::new(new_rate, ch) {
+                            Ok(d) => {
+                                rate = new_rate;
+                                channels = new_channels;
+                                pcm = vec![0f32; (rate * channels as u32) as usize];
+                                decoder = Some(d);
+                                *fmt_clone.lock().unwrap() = (rate, channels);
+                            }
+                            Err(e) => log::warn!("Web AVI Opus decoder: {}", e),
+                        }
+                    }
+                }
+                Some(message::Union::AudioFrame(frame)) => {
+                    if decoder.is_none() {
+                        let ch = if channels > 1 {
+                            Channels::Stereo
+                        } else {
+                            Channels::Mono
+                        };
+                        match OpusDecoder::new(rate, ch) {
+                            Ok(d) => decoder = Some(d),
+                            Err(e) => {
+                                log::warn!("Web AVI Opus decoder: {}", e);
+                                continue;
+                            }
+                        }
+                    }
+                    let Some(d) = decoder.as_mut() else { continue };
+                    let Ok(n) = d.decode_float(&frame.data, &mut pcm, false) else {
+                        continue;
+                    };
+                    if n == 0 {
+                        continue;
+                    }
+                    let samples_per_ch = n.min(u16::MAX as usize) as u16;
+                    let total = samples_per_ch as usize * channels as usize;
+                    let mut pkt = Vec::with_capacity(8 + total * 4);
+                    pkt.extend_from_slice(&rate.to_le_bytes());
+                    pkt.extend_from_slice(&channels.to_le_bytes());
+                    pkt.extend_from_slice(&samples_per_ch.to_le_bytes());
+                    for s in &pcm[..total] {
+                        pkt.extend_from_slice(&s.to_le_bytes());
+                    }
+                    if tx.blocking_send(pkt).is_err() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+
+    loop {
+        tokio::select! {
+            pkt = rx.recv() => {
+                let Some(pkt) = pkt else { break };
+                if stream.write_all(&pkt).await.is_err() {
+                    break;
+                }
+            }
+            // The audio service gates silence; send a silent frame so the stream
+            // stays alive (and the browser's audio graph stays fed) while quiet.
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                let (rate, channels) = *fmt.lock().unwrap();
+                let samples = 960u16; // 20ms @ 48kHz
+                let mut pkt = Vec::with_capacity(8 + samples as usize * channels as usize * 4);
+                pkt.extend_from_slice(&rate.to_le_bytes());
+                pkt.extend_from_slice(&channels.to_le_bytes());
+                pkt.extend_from_slice(&samples.to_le_bytes());
+                pkt.resize(8 + samples as usize * channels as usize * 4, 0);
+                if stream.write_all(&pkt).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    server
+        .write()
+        .unwrap()
+        .subscribe(crate::server::audio_service::NAME, conn, false);
+    ACTIVE_AUDIO_STREAMS.fetch_sub(1, Ordering::SeqCst);
     Ok(())
 }
 
@@ -1529,6 +1718,40 @@ fn capture_loop(
     }
 }
 
+enum InputAuth {
+    Ok([u8; 32]),
+    Unauthorized,
+    Replay,
+}
+
+fn authorize_input(token: &str, seq: u32) -> InputAuth {
+    let mut sessions = WEB_SESSIONS.lock().unwrap();
+    match sessions.get_mut(token) {
+        None => InputAuth::Unauthorized,
+        Some(s) if seq <= s.last_input_seq => InputAuth::Replay,
+        Some(s) => {
+            s.last_input_seq = seq;
+            s.last_active = Instant::now();
+            InputAuth::Ok(s.stream_key)
+        }
+    }
+}
+
+/// Decrypt one input frame (`[seq:u32][ciphertext]`) and dispatch it.
+fn process_input_frame(stream_key: &[u8; 32], seq: u32, cipher: &[u8]) -> bool {
+    let mut plain = cipher.to_vec();
+    let mut nonce = [0u8; 12];
+    nonce[0..4].copy_from_slice(&seq.to_le_bytes());
+    nonce[11] = 0x5A;
+    chacha20_xor_in_place(stream_key, &nonce, &mut plain);
+
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&plain) else {
+        return false;
+    };
+    dispatch_web_input(&val);
+    true
+}
+
 async fn handle_input(stream: &mut TcpStream, query: &str, body: &[u8]) -> std::io::Result<()> {
     let token = parse_query_param(query, "token").unwrap_or("");
     if body.len() < 4 {
@@ -1536,24 +1759,7 @@ async fn handle_input(stream: &mut TcpStream, query: &str, body: &[u8]) -> std::
     }
     let seq = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
 
-    enum InputAuth {
-        Ok([u8; 32]),
-        Unauthorized,
-        Replay,
-    }
-    let auth_res = {
-        let mut sessions = WEB_SESSIONS.lock().unwrap();
-        match sessions.get_mut(token) {
-            None => InputAuth::Unauthorized,
-            Some(s) if seq <= s.last_input_seq => InputAuth::Replay,
-            Some(s) => {
-                s.last_input_seq = seq;
-                s.last_active = Instant::now();
-                InputAuth::Ok(s.stream_key)
-            }
-        }
-    };
-    let stream_key = match auth_res {
+    let stream_key = match authorize_input(token, seq) {
         InputAuth::Ok(k) => k,
         InputAuth::Unauthorized => {
             return send_http_response(stream, "401 Unauthorized", "text/plain", b"Unauthorized")
@@ -1564,18 +1770,185 @@ async fn handle_input(stream: &mut TcpStream, query: &str, body: &[u8]) -> std::
         }
     };
 
-    let mut plain = body[4..].to_vec();
-    let mut nonce = [0u8; 12];
-    nonce[0..4].copy_from_slice(&seq.to_le_bytes());
-    nonce[11] = 0x5A;
-    chacha20_xor_in_place(&stream_key, &nonce, &mut plain);
-
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&plain) else {
+    if !process_input_frame(&stream_key, seq, &body[4..]) {
         return send_http_response(stream, "400 Bad Request", "text/plain", b"Bad JSON").await;
+    }
+
+    send_http_response(stream, "200 OK", "application/json", br#"{"ok":true}"#).await
+}
+
+#[derive(PartialEq)]
+enum ChunkState {
+    Size,
+    Data,
+    Trailer,
+}
+
+/// Incremental HTTP chunked-body decoder. Also falls back to raw passthrough
+/// when the body is not chunked, so both fetch streaming and plain POST work.
+struct ChunkDecoder {
+    raw: Vec<u8>,
+    state: ChunkState,
+    chunk_len: usize,
+    raw_mode: Option<bool>,
+}
+
+impl ChunkDecoder {
+    fn new() -> Self {
+        Self {
+            raw: Vec::new(),
+            state: ChunkState::Size,
+            chunk_len: 0,
+            raw_mode: None,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        self.raw.extend_from_slice(bytes);
+        loop {
+            if self.raw_mode == Some(true) {
+                out.append(&mut self.raw);
+                return;
+            }
+            match self.state {
+                ChunkState::Size => {
+                    let Some(pos) = self.raw.windows(2).position(|w| w == b"\r\n") else {
+                        return;
+                    };
+                    let line = String::from_utf8_lossy(&self.raw[..pos]);
+                    let hex = line.split(';').next().unwrap_or("").trim();
+                    match usize::from_str_radix(hex, 16) {
+                        Ok(n) => {
+                            if self.raw_mode.is_none() {
+                                self.raw_mode = Some(false);
+                            }
+                            self.raw.drain(..pos + 2);
+                            self.chunk_len = n;
+                            self.state = if n == 0 {
+                                ChunkState::Trailer
+                            } else {
+                                ChunkState::Data
+                            };
+                        }
+                        Err(_) => {
+                            self.raw_mode = Some(true);
+                            out.append(&mut self.raw);
+                            return;
+                        }
+                    }
+                }
+                ChunkState::Data => {
+                    if self.raw.len() < self.chunk_len + 2 {
+                        return;
+                    }
+                    out.extend_from_slice(&self.raw[..self.chunk_len]);
+                    self.raw.drain(..self.chunk_len + 2);
+                    self.state = ChunkState::Size;
+                }
+                ChunkState::Trailer => {
+                    if self.raw.len() < 2 {
+                        return;
+                    }
+                    if &self.raw[..2] == b"\r\n" {
+                        self.raw.drain(..2);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Long-lived input channel. The client POSTs with a fetch streaming body
+/// (`Transfer-Encoding: chunked`), and streams frames of
+/// `[seq:u32][len:u32][ciphertext]` continuously. This avoids a fresh
+/// HTTP/TCP handshake for every mouse/key event.
+async fn handle_input_stream(
+    mut stream: TcpStream,
+    query: &str,
+    prefix: Vec<u8>,
+) -> std::io::Result<()> {
+    let token = parse_query_param(query, "token").unwrap_or("");
+    let mut decoder = ChunkDecoder::new();
+    let mut buf = Vec::new();
+    decoder.feed(&prefix, &mut buf);
+    let mut tmp = [0u8; 4096];
+
+    // Read one frame from the decoded byte stream.
+    async fn next_frame(
+        buf: &mut Vec<u8>,
+        decoder: &mut ChunkDecoder,
+        stream: &mut TcpStream,
+        tmp: &mut [u8],
+    ) -> std::io::Result<Option<(u32, Vec<u8>)>> {
+        loop {
+            if buf.len() >= 8 {
+                let seq = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                let len = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+                if len == 0 || len > 65536 {
+                    return Ok(None);
+                }
+                if buf.len() >= 8 + len {
+                    let cipher = buf[8..8 + len].to_vec();
+                    buf.drain(..8 + len);
+                    return Ok(Some((seq, cipher)));
+                }
+            }
+            let n = stream.read(tmp).await?;
+            if n == 0 {
+                return Ok(None);
+            }
+            decoder.feed(&tmp[..n], buf);
+        }
+    }
+
+    // Wait for the first valid frame to authorize the session.
+    let stream_key = loop {
+        let Some((seq, cipher)) = next_frame(&mut buf, &mut decoder, &mut stream, &mut tmp).await?
+        else {
+            return Ok(());
+        };
+        match authorize_input(token, seq) {
+            InputAuth::Ok(k) => {
+                process_input_frame(&k, seq, &cipher);
+                break k;
+            }
+            InputAuth::Replay => continue,
+            InputAuth::Unauthorized => {
+                return send_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "text/plain",
+                    b"Unauthorized",
+                )
+                .await;
+            }
+        }
     };
 
-    dispatch_web_input(&val);
-    send_http_response(stream, "200 OK", "application/json", br#"{"ok":true}"#).await
+    // Send the HTTP response once; the connection stays open for streaming.
+    let resp = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: keep-alive\r\n\r\n";
+    stream.write_all(resp).await?;
+    stream.flush().await?;
+
+    while let Some((seq, cipher)) = next_frame(&mut buf, &mut decoder, &mut stream, &mut tmp).await? {
+        if seq == 0 {
+            // Heartbeat keeps the session active without dispatching input.
+            if let Ok(mut sessions) = WEB_SESSIONS.lock() {
+                if let Some(s) = sessions.get_mut(token) {
+                    s.last_active = Instant::now();
+                }
+            }
+            continue;
+        }
+        match authorize_input(token, seq) {
+            InputAuth::Ok(_) => {
+                process_input_frame(&stream_key, seq, &cipher);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn dispatch_web_input(val: &serde_json::Value) {
@@ -1623,6 +1996,33 @@ fn dispatch_web_input(val: &serde_json::Value) {
                 let mut evt = MouseEvent::new();
                 evt.mask = mask;
                 handle_mouse(&evt, 0, "web".to_owned(), 0, true, false);
+            }
+        }
+        "click" => {
+            // Local-cursor mode: move to the clicked position, then click once.
+            if let (Some(nx), Some(ny)) = (
+                val.get("x").and_then(|v| v.as_f64()),
+                val.get("y").and_then(|v| v.as_f64()),
+            ) {
+                let px = (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
+                let py = (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
+                let mut move_evt = MouseEvent::new();
+                move_evt.mask = MOUSE_TYPE_MOVE;
+                move_evt.x = px;
+                move_evt.y = py;
+                handle_mouse(&move_evt, 0, "web".to_owned(), 0, true, false);
+
+                let btn = match val.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
+                    "right" => MOUSE_BUTTON_RIGHT,
+                    "middle" => MOUSE_BUTTON_WHEEL,
+                    _ => MOUSE_BUTTON_LEFT,
+                };
+                let mut down_evt = MouseEvent::new();
+                down_evt.mask = (btn << 3) | MOUSE_TYPE_DOWN;
+                handle_mouse(&down_evt, 0, "web".to_owned(), 0, true, false);
+                let mut up_evt = MouseEvent::new();
+                up_evt.mask = (btn << 3) | MOUSE_TYPE_UP;
+                handle_mouse(&up_evt, 0, "web".to_owned(), 0, true, false);
             }
         }
         "wheel" => {
