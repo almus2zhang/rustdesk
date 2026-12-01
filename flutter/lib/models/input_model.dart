@@ -903,6 +903,28 @@ class InputModel {
       _releaseTrackedShiftKeyEventIfNeeded();
     }
 
+    // On Android, the system intercepts Alt+Tab (recent-apps switcher) before the
+    // app ever sees the Tab key, so the combination can never reach the remote.
+    // Translate "Alt + backquote (`/~)" into "Alt + Tab" here: the physical Tab
+    // key is never involved, so Android cannot steal it. Holding Alt and
+    // repeatedly pressing backquote maps to repeated Tab presses, matching the
+    // native Alt+Tab window-cycling behavior.
+    final isAndroidAltBackquote =
+        isAndroid && alt && e.physicalKey == PhysicalKeyboardKey.backquote;
+    if (isAndroidAltBackquote) {
+      // Emit a Tab down on backquote down, and Tab up on backquote up. Alt is
+      // already held (cached state) and passed through inputKey. KeyRepeatEvent
+      // maps to a press (down+up) so holding backquote keeps cycling windows.
+      if (e is KeyUpEvent) {
+        inputKey('VK_TAB', down: false, press: false);
+      } else if (e is KeyDownEvent) {
+        inputKey('VK_TAB', down: true, press: false);
+      } else if (e is KeyRepeatEvent) {
+        inputKey('VK_TAB', press: true);
+      }
+      return KeyEventResult.handled;
+    }
+
     final isDesktopAndMapMode =
         isDesktop || (isWebDesktop && keyboardMode == kKeyMapMode);
     if (isMobileAndMapMode || isDesktopAndMapMode) {
