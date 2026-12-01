@@ -2150,9 +2150,12 @@ class _MicButton extends StatelessWidget {
       final status = ffi.chatModel.voiceCallStatus.value;
       final isWaiting = status == VoiceCallStatus.waitingForResponse;
       final isConnected = status == VoiceCallStatus.connected;
-      final Color? color = isConnected
+      final Color color = isConnected
           ? _ToolbarTheme.blueColor
-          : (isWaiting ? Colors.orange : null);
+          : (isWaiting ? Colors.orange : _ToolbarTheme.buttonColor);
+      final Color hoverColor = isConnected
+          ? _ToolbarTheme.hoverBlueColor
+          : (isWaiting ? Colors.deepOrange : _ToolbarTheme.hoverButtonColor);
       final String tooltip = isConnected
           ? '远程麦克风已激活（点击关闭）'
           : (isWaiting ? '等待被控端接听…（点击取消）' : '开启远程麦克风（发送本机麦克风到被控端）');
@@ -2160,11 +2163,11 @@ class _MicButton extends StatelessWidget {
         icon: Icon(
           isConnected || isWaiting ? Icons.mic_rounded : Icons.mic_none_rounded,
           size: 18,
-          color: color != null ? Colors.white : null,
+          color: (isConnected || isWaiting) ? Colors.white : null,
         ),
         tooltip: tooltip,
         color: color,
-        hoverColor: isConnected ? _ToolbarTheme.hoverBlueColor : null,
+        hoverColor: hoverColor,
         onPressed: () {
           if (isConnected || isWaiting) {
             bind.sessionCloseVoiceCall(sessionId: ffi.sessionId);
