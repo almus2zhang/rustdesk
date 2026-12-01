@@ -16,7 +16,20 @@ html,body{width:100%;height:100%;background:#0f1117;color:#e6edf3;font-family:-a
 .field input:focus{border-color:#2f81f7}
 .btn{width:100%;padding:10px 14px;border:none;border-radius:8px;background:#238636;color:#fff;font-size:15px;font-weight:600;cursor:pointer}
 .btn:disabled{opacity:.6;cursor:not-allowed}
+.btn-sec{width:100%;padding:8px 12px;margin-top:8px;border:1px solid #30363d;border-radius:8px;background:#21262d;color:#c9d1d9;font-size:13px;cursor:pointer}
 .err{color:#f85149;font-size:13px;margin-top:10px;min-height:18px}
+#bot-wrap{display:none;margin-top:6px}
+.bot-hdr{display:flex;align-items:center;justify-content:space-between;font-size:13px;color:#8b949e;margin-bottom:8px}
+.bot-hdr button{background:none;border:none;color:#58a6ff;font-size:12px;cursor:pointer;padding:2px 4px}
+#bot-stage{position:relative;width:280px;height:130px;margin:0 auto 10px;border-radius:8px;overflow:hidden;border:1px solid #30363d;background:#0d1117;user-select:none;-webkit-user-select:none;touch-action:none}
+#bot-bg{display:block;width:280px;height:130px;pointer-events:none}
+#bot-piece{position:absolute;left:0;width:44px;height:44px;pointer-events:none;box-shadow:0 2px 10px rgba(0,0,0,.75)}
+#bot-track{position:relative;width:280px;height:38px;margin:0 auto;background:#0d1117;border:1px solid #30363d;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#8b949e;user-select:none;-webkit-user-select:none;touch-action:none;overflow:hidden}
+#bot-fill{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(47,129,247,.22);pointer-events:none}
+#bot-knob{position:absolute;left:0;top:0;width:44px;height:36px;background:#21262d;border-right:1px solid #30363d;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#e6edf3;font-size:16px;cursor:grab;user-select:none}
+#bot-knob.active{background:#2f81f7;color:#fff;cursor:grabbing}
+#email-gate-wrap{display:none;margin-top:6px}
+.gate-tip{font-size:13px;color:#3fb950;margin-bottom:10px;line-height:1.5}
 #viewer-wrap{display:none;position:relative;width:100%;height:100%}
 #toolbar{position:fixed;top:8px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 10px;background:rgba(22,27,34,.86);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.15);border-radius:10px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 16px);z-index:20;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 #toolbar.collapsed{display:none}
@@ -35,9 +48,32 @@ html,body{width:100%;height:100%;background:#0f1117;color:#e6edf3;font-family:-a
 <div id="login-wrap">
   <div class="card">
     <h2>RustDesk Web</h2>
-    <div class="field"><input id="pwd" type="password" placeholder="请输入 Web 访问密码" autocomplete="current-password"></div>
-    <div class="field" id="totp-wrap" style="display:none"><input id="totp" type="text" inputmode="numeric" maxlength="6" placeholder="请输入 6 位 2FA 动态验证码" autocomplete="one-time-code"></div>
-    <button id="login-btn" class="btn">连接桌面</button>
+    <div id="client-id-line" style="font-size:12px;color:#8b949e;margin-bottom:12px"></div>
+    <div id="pwd-form-wrap">
+      <div class="field"><input id="pwd" type="password" placeholder="请输入 Web 访问密码" autocomplete="current-password"></div>
+      <div class="field" id="totp-wrap" style="display:none"><input id="totp" type="text" inputmode="numeric" maxlength="6" placeholder="请输入 6 位 2FA 动态验证码" autocomplete="one-time-code"></div>
+      <button id="login-btn" class="btn">连接桌面</button>
+    </div>
+    <div id="bot-wrap">
+      <div class="bot-hdr">
+        <span>请先完成人机验证</span>
+        <button id="bot-refresh-btn" type="button">换一张</button>
+      </div>
+      <div id="bot-stage">
+        <img id="bot-bg" alt="">
+        <img id="bot-piece" alt="">
+      </div>
+      <div id="bot-track">
+        <div id="bot-fill"></div>
+        <span id="bot-hint">向右拖动滑块对齐缺口</span>
+        <div id="bot-knob">⇄</div>
+      </div>
+    </div>
+    <div id="email-gate-wrap">
+      <div id="email-gate-tip" class="gate-tip">人机验证已通过，请点击下方按钮申请邮件授权。</div>
+      <button id="req-email-btn" class="btn" type="button">申请授权（发送授权邮件）</button>
+    </div>
+    <button id="back-login-btn" class="btn-sec" type="button" style="display:none">返回重新登录</button>
     <div id="login-status" class="err" style="display:none;color:#58a6ff">等待被控端授权…</div>
     <div id="login-err" class="err"></div>
   </div>
@@ -283,20 +319,149 @@ const kbInput = document.getElementById('kb-input');
 
 const totpWrap = document.getElementById('totp-wrap');
 const totpInput = document.getElementById('totp');
+const pwdFormWrap = document.getElementById('pwd-form-wrap');
+const botWrap = document.getElementById('bot-wrap');
+const botBg = document.getElementById('bot-bg');
+const botPiece = document.getElementById('bot-piece');
+const botTrack = document.getElementById('bot-track');
+const botFill = document.getElementById('bot-fill');
+const botKnob = document.getElementById('bot-knob');
+const botHint = document.getElementById('bot-hint');
+const botRefreshBtn = document.getElementById('bot-refresh-btn');
+const emailGateWrap = document.getElementById('email-gate-wrap');
+const emailGateTip = document.getElementById('email-gate-tip');
+const reqEmailBtn = document.getElementById('req-email-btn');
+const backLoginBtn = document.getElementById('back-login-btn');
+const clientIdLine = document.getElementById('client-id-line');
 
-async function waitForApproval(token) {
-  for (let i = 0; i < 120; i++) {
+function lsGet(k) {
+  try { return localStorage.getItem(k) || ''; } catch (_) { return ''; }
+}
+function lsSet(k, v) {
+  try { localStorage.setItem(k, v); } catch (_) {}
+}
+function getOrCreateClientId() {
+  let cid = lsGet('rustdesk_web_client_id');
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(cid)) {
+    const arr = new Uint8Array(12);
+    if (window.crypto && crypto.getRandomValues) {
+      crypto.getRandomValues(arr);
+    } else {
+      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    cid = Sha256.toHex(arr);
+    lsSet('rustdesk_web_client_id', cid);
+  }
+  return cid;
+}
+const webClientId = getOrCreateClientId();
+if (clientIdLine) {
+  clientIdLine.textContent = '客户端 ID: ' + webClientId;
+}
+
+let authFlowVersion = 0;
+let cooldownTimer = null;
+let cooldownLeft = 0;
+let pendingEmailTo = '';
+let botBusy = false;
+let botDrag = null;
+let emailPollStarted = false;
+
+function clearCooldownTimer() {
+  if (cooldownTimer) {
+    clearInterval(cooldownTimer);
+    cooldownTimer = null;
+  }
+  cooldownLeft = 0;
+}
+
+function updateEmailBtnState(sending = false) {
+  if (sending) {
+    reqEmailBtn.disabled = true;
+    reqEmailBtn.textContent = '正在发送授权邮件…';
+    return;
+  }
+  if (cooldownLeft > 0) {
+    reqEmailBtn.disabled = true;
+    reqEmailBtn.textContent = `冷却中 ${cooldownLeft}s（每分钟限申请 1 次）`;
+  } else {
+    reqEmailBtn.disabled = false;
+    reqEmailBtn.textContent = emailPollStarted ? '重新申请授权（发送邮件）' : '申请授权（发送授权邮件）';
+  }
+}
+
+function startEmailCooldown(secs) {
+  clearCooldownTimer();
+  cooldownLeft = Math.max(0, Number(secs) || 0);
+  updateEmailBtnState(false);
+  if (cooldownLeft > 0) {
+    cooldownTimer = setInterval(() => {
+      cooldownLeft = Math.max(0, cooldownLeft - 1);
+      updateEmailBtnState(false);
+      if (cooldownLeft <= 0) clearCooldownTimer();
+    }, 1000);
+  }
+}
+
+function renderBotPuzzle(challenge) {
+  if (!challenge) return;
+  botBg.src = 'data:image/jpeg;base64,' + challenge.bg;
+  botPiece.src = 'data:image/jpeg;base64,' + challenge.piece;
+  botPiece.style.top = (challenge.y || 0) + 'px';
+  botPiece.style.left = '0px';
+  botKnob.style.left = '0px';
+  botFill.style.width = '0px';
+  botKnob.classList.remove('active');
+  botHint.textContent = '向右拖动滑块对齐缺口';
+}
+
+function resetToLoginForm(keepErr = false) {
+  authFlowVersion++;
+  clearCooldownTimer();
+  emailPollStarted = false;
+  pendingEmailTo = '';
+  botDrag = null;
+  botBusy = false;
+  pwdFormWrap.style.display = 'block';
+  botWrap.style.display = 'none';
+  emailGateWrap.style.display = 'none';
+  backLoginBtn.style.display = 'none';
+  loginStatus.style.display = 'none';
+  if (!keepErr) loginErr.textContent = '';
+}
+
+function enterDesktopViewer() {
+  authFlowVersion++;
+  clearCooldownTimer();
+  loginErr.textContent = '';
+  loginStatus.style.display = 'none';
+  loginWrap.style.display = 'none';
+  viewerWrap.style.display = 'flex';
+  showLocalCursor(localCursorMode && !viewOnlyMode);
+  startStream();
+  startAudio();
+  if (!viewOnlyMode) startInputChannel();
+}
+
+async function waitForApproval(token, flowVer, maxPolls = 300) {
+  for (let i = 0; i < maxPolls; i++) {
+    if (flowVer !== authFlowVersion) return 'cancelled';
     try {
       const r = await fetch('/api/auth_status?token=' + encodeURIComponent(token));
       if (r.ok) {
         const s = await r.json();
-        if (s.status === 'approved') return true;
-        if (s.status === 'rejected') return false;
+        if (s.status === 'approved') {
+          if (s.remember && s.remember.trust_secret) {
+            lsSet('rustdesk_web_trust_secret', s.remember.trust_secret);
+          }
+          return 'approved';
+        }
+        if (s.status === 'rejected') return 'rejected';
       }
     } catch (_) {}
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
-  return false;
+  return 'timeout';
 }
 
 // Fetch the challenge on load: decide whether to show the 2FA field and whether
@@ -310,7 +475,6 @@ async function loadChallenge() {
     viewOnlyMode = !!bootChallenge.view_only;
     totpWrap.style.display = bootChallenge.require_2fa ? 'block' : 'none';
     if (viewOnlyMode) {
-      // Disable all interactive controls up front.
       for (const id of ['btn-cursor', 'btn-kb']) {
         const el = document.getElementById(id);
         if (el) el.disabled = true;
@@ -319,22 +483,165 @@ async function loadChallenge() {
   } catch (_) {}
 }
 
-async function waitAndStart(needApproval) {
-  if (needApproval) {
-    loginStatus.textContent = '等待被控端授权…';
-    loginStatus.style.display = 'block';
-    const approved = await waitForApproval(sessionToken);
+async function pollAndEnter(flowVer, maxPolls) {
+  const res = await waitForApproval(sessionToken, flowVer, maxPolls);
+  if (flowVer !== authFlowVersion) return;
+  if (res === 'approved') {
+    enterDesktopViewer();
+  } else {
     loginStatus.style.display = 'none';
-    if (!approved) throw new Error('连接被拒绝或授权超时');
+    loginErr.textContent = '连接被拒绝或授权超时，请重新登录';
   }
-  loginErr.textContent = '';
-  loginWrap.style.display = 'none';
-  viewerWrap.style.display = 'flex';
-  showLocalCursor(localCursorMode && !viewOnlyMode);
-  startStream();
-  startAudio();
-  if (!viewOnlyMode) startInputChannel();
 }
+
+function setBotDragPos(dx) {
+  const maxX = 280 - 44;
+  const clamped = Math.max(0, Math.min(maxX, dx));
+  botKnob.style.left = clamped + 'px';
+  botPiece.style.left = clamped + 'px';
+  botFill.style.width = (clamped + 22) + 'px';
+  return clamped;
+}
+
+botKnob.addEventListener('pointerdown', (e) => {
+  if (botBusy || botWrap.style.display === 'none') return;
+  e.preventDefault();
+  botKnob.setPointerCapture(e.pointerId);
+  botKnob.classList.add('active');
+  botHint.textContent = '';
+  loginErr.textContent = '';
+  botDrag = {
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startTime: performance.now(),
+    steps: 0,
+    lastX: 0,
+  };
+});
+
+botKnob.addEventListener('pointermove', (e) => {
+  if (!botDrag || e.pointerId !== botDrag.pointerId) return;
+  const x = setBotDragPos(e.clientX - botDrag.startX);
+  if (Math.abs(x - botDrag.lastX) >= 1) {
+    botDrag.steps++;
+    botDrag.lastX = x;
+  }
+});
+
+async function finishBotDrag(e) {
+  if (!botDrag || e.pointerId !== botDrag.pointerId) return;
+  const drag = botDrag;
+  botDrag = null;
+  botKnob.classList.remove('active');
+  const finalX = Math.round(setBotDragPos(e.clientX - drag.startX));
+  const durationMs = Math.round(performance.now() - drag.startTime);
+  if (finalX < 10) {
+    setBotDragPos(0);
+    botHint.textContent = '向右拖动滑块对齐缺口';
+    return;
+  }
+  botBusy = true;
+  botHint.textContent = '正在判定…';
+  try {
+    const r = await fetch('/api/verify_bot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        token: sessionToken,
+        x: finalX,
+        duration_ms: durationMs,
+        track_len: drag.steps,
+      })
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok) {
+      if (data.bot_challenge) {
+        renderBotPuzzle(data.bot_challenge);
+      } else {
+        setBotDragPos(0);
+        botHint.textContent = '向右拖动滑块对齐缺口';
+      }
+      loginErr.textContent = data.error || '人机验证未通过，请重试';
+      if (data.expired) {
+        resetToLoginForm(true);
+      }
+      return;
+    }
+    loginErr.textContent = '';
+    botWrap.style.display = 'none';
+    emailGateWrap.style.display = 'block';
+    emailGateTip.textContent = `人机验证通过！点击下方按钮发送授权邮件${pendingEmailTo ? '至 ' + pendingEmailTo : ''}。`;
+    startEmailCooldown(data.cooldown_remaining || 0);
+  } catch (err) {
+    setBotDragPos(0);
+    botHint.textContent = '向右拖动滑块对齐缺口';
+    loginErr.textContent = err.message || String(err);
+  } finally {
+    botBusy = false;
+  }
+}
+
+botKnob.addEventListener('pointerup', finishBotDrag);
+botKnob.addEventListener('pointercancel', finishBotDrag);
+
+botRefreshBtn.onclick = async () => {
+  if (botBusy) return;
+  botBusy = true;
+  loginErr.textContent = '';
+  try {
+    const r = await fetch('/api/refresh_bot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: sessionToken })
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok) {
+      loginErr.textContent = data.error || '刷新失败';
+      if (data.expired) resetToLoginForm(true);
+      return;
+    }
+    renderBotPuzzle(data.bot_challenge);
+  } catch (err) {
+    loginErr.textContent = err.message || String(err);
+  } finally {
+    botBusy = false;
+  }
+};
+
+reqEmailBtn.onclick = async () => {
+  if (reqEmailBtn.disabled || cooldownLeft > 0) return;
+  loginErr.textContent = '';
+  updateEmailBtnState(true);
+  try {
+    const r = await fetch('/api/request_email_auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: sessionToken })
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok) {
+      if (data.retry_after) startEmailCooldown(data.retry_after);
+      else updateEmailBtnState(false);
+      loginErr.textContent = data.error || '发送授权邮件失败';
+      if (data.expired) resetToLoginForm(true);
+      return;
+    }
+    const targetEmail = data.email_to || pendingEmailTo;
+    loginStatus.textContent = `已发送授权邮件${targetEmail ? '（' + targetEmail + '）' : ''}，请用浏览器打开邮件中的 key/随机key 链接完成授权…`;
+    loginStatus.style.display = 'block';
+    startEmailCooldown(data.cooldown || 60);
+    if (!emailPollStarted) {
+      emailPollStarted = true;
+      updateEmailBtnState(false);
+      pollAndEnter(authFlowVersion, 300);
+    }
+  } catch (err) {
+    updateEmailBtnState(false);
+    loginErr.textContent = err.message || String(err);
+  }
+};
+
+backLoginBtn.onclick = () => resetToLoginForm(false);
 
 async function doLogin() {
   const pwd = pwdInput.value;
@@ -343,23 +650,35 @@ async function doLogin() {
   loginErr.textContent = '';
   loginStatus.textContent = '正在验证密码…';
   loginStatus.style.display = 'block';
+  const flowVer = ++authFlowVersion;
   try {
     const ch = bootChallenge || await (async () => {
       const r = await fetch('/api/challenge');
       if (!r.ok) throw new Error('获取质询失败: ' + r.status);
       return r.json();
     })();
+    bootChallenge = null;
     if (!ch.has_password) throw new Error('服务端未设置 Web 访问密码，无法登录');
     const h1Input = enc.encode(pwd + ch.salt);
     const h1 = Sha256.hash(h1Input);
     const nonceBytes = enc.encode(ch.nonce);
     const proof = Sha256.toHex(Sha256.hmac(h1, nonceBytes));
 
-    // Password + 2FA submitted together.
+    // Password + optional 2FA + remembered device trust proof.
+    const trustSecret = lsGet('rustdesk_web_trust_secret');
+    const trustProof = trustSecret
+      ? Sha256.toHex(Sha256.hmac(enc.encode(trustSecret), nonceBytes))
+      : '';
     const authRes = await fetch('/api/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nonce: ch.nonce, proof, totp: totpInput.value.trim() })
+      body: JSON.stringify({
+        nonce: ch.nonce,
+        proof,
+        totp: totpInput.value.trim(),
+        client_id: webClientId,
+        trust_proof: trustProof,
+      })
     });
     const auth = await authRes.json();
     if (!authRes.ok || !auth.ok) throw new Error(auth.error || '密码错误');
@@ -369,8 +688,25 @@ async function doLogin() {
     skSrc.set(h1); skSrc.set(nonceBytes, h1.length);
     streamKey = Sha256.hash(skSrc);
 
-    // need_approval=false means password+2FA matched -> open directly.
-    await waitAndStart(!!auth.need_approval);
+    if (!auth.need_approval) {
+      enterDesktopViewer();
+      return;
+    }
+
+    if (auth.approval_mode === 'email_gate') {
+      loginStatus.style.display = 'none';
+      pendingEmailTo = auth.email_to || '';
+      pwdFormWrap.style.display = 'none';
+      emailGateWrap.style.display = 'none';
+      botWrap.style.display = 'block';
+      backLoginBtn.style.display = 'block';
+      renderBotPuzzle(auth.bot_challenge);
+      return;
+    }
+
+    loginStatus.textContent = '等待被控端授权…';
+    loginStatus.style.display = 'block';
+    await pollAndEnter(flowVer, 120);
   } catch (e) {
     loginStatus.style.display = 'none';
     loginErr.textContent = e.message || String(e);
@@ -487,6 +823,20 @@ async function startStream() {
 document.getElementById('sel-fps').onchange = startStream;
 document.getElementById('sel-quality').onchange = startStream;
 document.getElementById('sel-scale').onchange = startStream;
+function logoutWebSession() {
+  if (!sessionToken) return;
+  const tok = sessionToken;
+  sessionToken = '';
+  streamKey = null;
+  try {
+    fetch('/api/logout?token=' + encodeURIComponent(tok), {
+      method: 'POST',
+      keepalive: true,
+    }).catch(() => {});
+  } catch (_) {}
+}
+window.addEventListener('pagehide', logoutWebSession);
+
 document.getElementById('btn-disc').onclick = () => {
   if (streamAbort) streamAbort.abort();
   if (audioAbort) audioAbort.abort();
@@ -494,7 +844,9 @@ document.getElementById('btn-disc').onclick = () => {
   inputWriter = null;
   showLocalCursor(false);
   if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+  logoutWebSession();
   viewerWrap.style.display = 'none';
+  resetToLoginForm(false);
   loginWrap.style.display = 'flex';
 };
 const toolbarEl = document.getElementById('toolbar');

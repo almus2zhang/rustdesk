@@ -2954,6 +2954,41 @@ pub fn main_get_common(key: String) -> String {
         return crate::server::web_server::is_web_password_set().to_string();
         #[cfg(not(windows))]
         return false.to_string();
+    } else if key == "send-web-test-email" {
+        #[cfg(windows)]
+        return crate::server::web_server::send_test_email();
+        #[cfg(not(windows))]
+        return "error:Not supported on this platform".to_owned();
+    } else if key == "web-trusted-clients-list" {
+        #[cfg(windows)]
+        {
+            let raw = std::thread::spawn(|| {
+                crate::ipc::get_options()
+                    .get("web-trusted-clients")
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .join()
+            .unwrap_or_default();
+            return crate::server::web_server::format_trusted_clients_public(&raw);
+        }
+        #[cfg(not(windows))]
+        return "[]".to_owned();
+    } else if key == "web-access-history" {
+        #[cfg(windows)]
+        {
+            let raw = std::thread::spawn(|| {
+                crate::ipc::get_options()
+                    .get("web-access-history")
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .join()
+            .unwrap_or_default();
+            return crate::server::web_server::format_access_history_public(&raw);
+        }
+        #[cfg(not(windows))]
+        return "[]".to_owned();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();
     } else if key == "local-permanent-password-set" {
@@ -3016,6 +3051,26 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
 }
 
 pub fn main_set_common(_key: String, _value: String) {
+    #[cfg(target_os = "windows")]
+    if _key == "remove-web-trusted-client" {
+        let _ = std::thread::spawn(move || {
+            let raw = crate::ipc::get_options()
+                .get("web-trusted-clients")
+                .cloned()
+                .unwrap_or_default();
+            let updated =
+                crate::server::web_server::remove_trusted_client_from_json(&raw, &_value);
+            crate::ipc::set_option("web-trusted-clients", &updated);
+        })
+        .join();
+        return;
+    } else if _key == "clear-web-access-history" {
+        let _ = std::thread::spawn(move || {
+            crate::ipc::set_option("web-access-history", "");
+        })
+        .join();
+        return;
+    }
     #[cfg(target_os = "windows")]
     if _key == "install-vdd" {
         #[cfg(target_os = "windows")]

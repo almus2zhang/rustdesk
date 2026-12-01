@@ -2009,6 +2009,636 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                     }
                   },
                 ),
+              if (!isWeb) divider,
+              if (!isWeb)
+                listTile(
+                  icon: Icons.mark_email_read_outlined,
+                  title: 'Web 邮件授权（发送授权链接替代弹窗）',
+                  trailing: Switch(
+                    value: bind.mainGetOptionSync(key: 'web-email-auth') !=
+                            'N' &&
+                        bind
+                            .mainGetOptionSync(key: 'web-email-token')
+                            .trim()
+                            .isNotEmpty,
+                    onChanged: locked
+                        ? null
+                        : (value) async {
+                            if (value &&
+                                bind
+                                    .mainGetOptionSync(key: 'web-email-token')
+                                    .trim()
+                                    .isEmpty) {
+                              showToast('请先在下方设置邮箱与 SMTP 授权码 (Token)');
+                              return;
+                            }
+                            await bind.mainSetOption(
+                                key: 'web-email-auth', value: value ? 'Y' : 'N');
+                            setState(() {});
+                          },
+                  ),
+                ),
+              if (!isWeb) divider,
+              if (!isWeb)
+                listTile(
+                  icon: Icons.verified_user_outlined,
+                  title: 'Web 授权记忆（已授权客户端下次免二次授权）',
+                  trailing: Switch(
+                    value: bind.mainGetOptionSync(key: 'web-remember-auth') ==
+                        'Y',
+                    onChanged: locked
+                        ? null
+                        : (value) async {
+                            await bind.mainSetOption(
+                                key: 'web-remember-auth',
+                                value: value ? 'Y' : 'N');
+                            setState(() {});
+                          },
+                  ),
+                ),
+              if (!isWeb) divider,
+              if (!isWeb)
+                listTile(
+                  icon: Icons.devices_outlined,
+                  title: '已记忆的 Web 客户端授权',
+                  trailing: const Text(
+                    '管理列表',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  onTap: locked
+                      ? null
+                      : () async {
+                          String fmtTs(dynamic raw) {
+                            final ts = int.tryParse('${raw ?? 0}') ?? 0;
+                            if (ts <= 0) return '未知';
+                            final dt = DateTime.fromMillisecondsSinceEpoch(
+                                ts * 1000);
+                            String two(int n) =>
+                                n.toString().padLeft(2, '0');
+                            return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
+                                '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+                          }
+
+                          List<Map<String, dynamic>> items = [];
+                          var loading = true;
+
+                          Future<void> reload(
+                              void Function(VoidCallback) setDlgState) async {
+                            final raw = await bind.mainGetCommon(
+                                key: 'web-trusted-clients-list');
+                            List<Map<String, dynamic>> parsed = [];
+                            try {
+                              final list = jsonDecode(raw) as List<dynamic>;
+                              parsed = list
+                                  .whereType<Map>()
+                                  .map((m) => Map<String, dynamic>.from(m))
+                                  .toList();
+                            } catch (_) {}
+                            setDlgState(() {
+                              items = parsed;
+                              loading = false;
+                            });
+                          }
+
+                          var started = false;
+                          await showDialog<void>(
+                            context: context,
+                            builder: (ctx) => StatefulBuilder(
+                              builder: (ctx, setDlgState) {
+                                if (!started) {
+                                  started = true;
+                                  reload(setDlgState);
+                                }
+                                return AlertDialog(
+                                  title: const Text('已记忆的 Web 客户端授权'),
+                                  content: SizedBox(
+                                    width: 520,
+                                    height: 360,
+                                    child: loading
+                                        ? const Center(
+                                            child: CircularProgressIndicator())
+                                        : items.isEmpty
+                                            ? const Center(
+                                                child: Text('暂无已记忆的客户端'))
+                                            : ListView.separated(
+                                                itemCount: items.length,
+                                                separatorBuilder: (_, __) =>
+                                                    const Divider(height: 1),
+                                                itemBuilder: (ctx, i) {
+                                                  final it = items[i];
+                                                  final cid =
+                                                      '${it['client_id'] ?? ''}';
+                                                  final ip = '${it['ip'] ?? ''}';
+                                                  final mode =
+                                                      '${it['auth_mode'] ?? ''}';
+                                                  final firstTs =
+                                                      fmtTs(it['first_auth_ts']);
+                                                  final lastTs = fmtTs(
+                                                      it['last_access_ts']);
+                                                  return ListTile(
+                                                    dense: true,
+                                                    contentPadding:
+                                                        const EdgeInsets
+                                                            .symmetric(
+                                                            horizontal: 4,
+                                                            vertical: 2),
+                                                    title: Text(
+                                                      'ID: $cid',
+                                                      style: const TextStyle(
+                                                          fontSize: 13,
+                                                          fontWeight:
+                                                              FontWeight.w600),
+                                                    ),
+                                                    subtitle: Text(
+                                                      'IP: ${ip.isEmpty ? '未知' : ip}  ·  方式: ${mode.isEmpty ? '未知' : mode}\n'
+                                                      '最近访问: $lastTs  |  首次授权: $firstTs',
+                                                      style: const TextStyle(
+                                                          fontSize: 11.5),
+                                                    ),
+                                                    trailing: IconButton(
+                                                      tooltip: '删除此设备授权',
+                                                      icon: const Icon(
+                                                          Icons.delete_outline,
+                                                          color: Colors.redAccent),
+                                                      onPressed: () async {
+                                                        await bind.mainSetCommon(
+                                                          key:
+                                                              'remove-web-trusted-client',
+                                                          value: cid,
+                                                        );
+                                                        if (ctx.mounted) {
+                                                          await reload(
+                                                              setDlgState);
+                                                        }
+                                                      },
+                                                    ),
+                                                  );
+                                                },
+                                              ),
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => reload(setDlgState),
+                                      child: const Text('刷新'),
+                                    ),
+                                    if (items.isNotEmpty)
+                                      TextButton(
+                                        onPressed: () async {
+                                          await bind.mainSetOption(
+                                              key: 'web-trusted-clients',
+                                              value: '');
+                                          if (ctx.mounted) {
+                                            await reload(setDlgState);
+                                          }
+                                        },
+                                        child: const Text('全部清空',
+                                            style:
+                                                TextStyle(color: Colors.red)),
+                                      ),
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(ctx),
+                                      child: Text(translate('Close')),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                          );
+                        },
+                ),
+              if (!isWeb) divider,
+              if (!isWeb)
+                listTile(
+                  icon: Icons.history_outlined,
+                  title: 'Web 客户端接入历史记录',
+                  trailing: const Text(
+                    '查看记录',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  onTap: () async {
+                    String fmtTs(dynamic raw) {
+                      final ts = int.tryParse('${raw ?? 0}') ?? 0;
+                      if (ts <= 0) return '未知';
+                      final dt =
+                          DateTime.fromMillisecondsSinceEpoch(ts * 1000);
+                      String two(int n) => n.toString().padLeft(2, '0');
+                      return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
+                          '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+                    }
+
+                    String fmtDur(dynamic raw) {
+                      final secs = int.tryParse('${raw ?? 0}') ?? 0;
+                      if (secs < 60) return '$secs秒';
+                      final m = secs ~/ 60;
+                      final s = secs % 60;
+                      if (m < 60) return '$m分$s秒';
+                      final h = m ~/ 60;
+                      final rm = m % 60;
+                      return '$h小时$rm分$s秒';
+                    }
+
+                    List<Map<String, dynamic>> records = [];
+                    var loading = true;
+
+                    Future<void> reload(
+                        void Function(VoidCallback) setDlgState) async {
+                      final raw = await bind.mainGetCommon(
+                          key: 'web-access-history');
+                      List<Map<String, dynamic>> parsed = [];
+                      try {
+                        final list = jsonDecode(raw) as List<dynamic>;
+                        parsed = list
+                            .whereType<Map>()
+                            .map((m) => Map<String, dynamic>.from(m))
+                            .toList();
+                      } catch (_) {}
+                      setDlgState(() {
+                        records = parsed;
+                        loading = false;
+                      });
+                    }
+
+                    var started = false;
+                    await showDialog<void>(
+                      context: context,
+                      builder: (ctx) => StatefulBuilder(
+                        builder: (ctx, setDlgState) {
+                          if (!started) {
+                            started = true;
+                            reload(setDlgState);
+                          }
+                          return AlertDialog(
+                            title: const Text('Web 客户端接入历史记录'),
+                            content: SizedBox(
+                              width: 560,
+                              height: 380,
+                              child: loading
+                                  ? const Center(
+                                      child: CircularProgressIndicator())
+                                  : records.isEmpty
+                                      ? const Center(child: Text('暂无接入历史记录'))
+                                      : ListView.separated(
+                                          itemCount: records.length,
+                                          separatorBuilder: (_, __) =>
+                                              const Divider(height: 1),
+                                          itemBuilder: (ctx, i) {
+                                            final r = records[i];
+                                            final active = r['active'] == true;
+                                            final ip = '${r['ip'] ?? ''}';
+                                            final cid =
+                                                '${r['client_id'] ?? ''}';
+                                            final method =
+                                                '${r['auth_method'] ?? ''}';
+                                            final connTs =
+                                                fmtTs(r['connect_ts']);
+                                            final dur =
+                                                fmtDur(r['duration_secs']);
+                                            return ListTile(
+                                              dense: true,
+                                              contentPadding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 4,
+                                                      vertical: 2),
+                                              title: Row(
+                                                children: [
+                                                  Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 1),
+                                                    margin:
+                                                        const EdgeInsets.only(
+                                                            right: 8),
+                                                    decoration: BoxDecoration(
+                                                      color: active
+                                                          ? Colors.green
+                                                              .withOpacity(0.18)
+                                                          : Colors.grey
+                                                              .withOpacity(0.18),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              4),
+                                                    ),
+                                                    child: Text(
+                                                      active ? '在线' : '已断开',
+                                                      style: TextStyle(
+                                                        fontSize: 11,
+                                                        color: active
+                                                            ? Colors.green
+                                                            : Colors.grey,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  Expanded(
+                                                    child: Text(
+                                                      'IP: ${ip.isEmpty ? '未知' : ip}  ·  ID: ${cid.isEmpty ? '未提供' : cid}',
+                                                      style: const TextStyle(
+                                                          fontSize: 12.5,
+                                                          fontWeight:
+                                                              FontWeight.w600),
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              subtitle: Text(
+                                                '方式: $method  ·  接入: $connTs  ·  时长: $dur',
+                                                style: const TextStyle(
+                                                    fontSize: 11.5),
+                                              ),
+                                            );
+                                          },
+                                        ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => reload(setDlgState),
+                                child: const Text('刷新'),
+                              ),
+                              if (records.isNotEmpty)
+                                TextButton(
+                                  onPressed: () async {
+                                    await bind.mainSetCommon(
+                                        key: 'clear-web-access-history',
+                                        value: '');
+                                    if (ctx.mounted) {
+                                      await reload(setDlgState);
+                                    }
+                                  },
+                                  child: const Text('清空历史',
+                                      style: TextStyle(color: Colors.red)),
+                                ),
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: Text(translate('Close')),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    );
+                  },
+                ),
+              if (!isWeb) divider,
+              if (!isWeb)
+                listTile(
+                  icon: Icons.alternate_email_outlined,
+                  title: 'Web 授权邮箱与 Token',
+                  trailing: Text(
+                    () {
+                      final email = bind
+                          .mainGetOptionSync(key: 'web-email-address')
+                          .trim();
+                      final token = bind
+                          .mainGetOptionSync(key: 'web-email-token')
+                          .trim();
+                      final addr =
+                          email.isEmpty ? '9705333@qq.com' : email;
+                      return token.isEmpty
+                          ? '$addr (未设置 Token)'
+                          : '$addr (已配置)';
+                    }(),
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  onTap: locked
+                      ? null
+                      : () async {
+                          final curEmail = bind
+                              .mainGetOptionSync(key: 'web-email-address')
+                              .trim();
+                          final curToken = bind
+                              .mainGetOptionSync(key: 'web-email-token')
+                              .trim();
+                          final curHost = bind
+                              .mainGetOptionSync(key: 'web-email-smtp-host')
+                              .trim();
+                          final curPort = bind
+                              .mainGetOptionSync(key: 'web-email-smtp-port')
+                              .trim();
+                          final curBaseUrl = bind
+                              .mainGetOptionSync(key: 'web-email-key-base-url')
+                              .trim();
+                          final emailCtrl = TextEditingController(
+                              text: curEmail.isEmpty
+                                  ? '9705333@qq.com'
+                                  : curEmail);
+                          final tokenCtrl =
+                              TextEditingController(text: curToken);
+                          final hostCtrl = TextEditingController(
+                              text: curHost.isEmpty ? 'smtp.qq.com' : curHost);
+                          final portCtrl = TextEditingController(
+                              text: curPort.isEmpty ? '465' : curPort);
+                          final baseUrlCtrl =
+                              TextEditingController(text: curBaseUrl);
+                          var obscureToken = true;
+                          var testing = false;
+                          var statusMsg = '';
+                          var statusOk = false;
+
+                          Future<bool> saveEmailSettings(
+                              void Function(VoidCallback fn)
+                                  setDialogState) async {
+                            final email = emailCtrl.text.trim();
+                            final token = tokenCtrl.text.trim();
+                            final host = hostCtrl.text.trim();
+                            final port = portCtrl.text.trim();
+                            if (!email.contains('@')) {
+                              setDialogState(() {
+                                statusOk = false;
+                                statusMsg = '请输入有效的邮箱地址';
+                              });
+                              return false;
+                            }
+                            final p = int.tryParse(port);
+                            if (p == null || p <= 0 || p > 65535) {
+                              setDialogState(() {
+                                statusOk = false;
+                                statusMsg = 'SMTP 端口无效 (1-65535)';
+                              });
+                              return false;
+                            }
+                            await bind.mainSetOption(
+                                key: 'web-email-address', value: email);
+                            await bind.mainSetOption(
+                                key: 'web-email-token', value: token);
+                            await bind.mainSetOption(
+                                key: 'web-email-smtp-host', value: host);
+                            await bind.mainSetOption(
+                                key: 'web-email-smtp-port', value: '$p');
+                            await bind.mainSetOption(
+                                key: 'web-email-key-base-url',
+                                value: baseUrlCtrl.text.trim());
+                            if (token.isNotEmpty) {
+                              await bind.mainSetOption(
+                                  key: 'web-email-auth', value: 'Y');
+                            }
+                            return true;
+                          }
+
+                          final saved = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => StatefulBuilder(
+                              builder: (ctx, setDialogState) => AlertDialog(
+                                title: const Text('Web 授权邮箱设置'),
+                                content: SizedBox(
+                                  width: 380,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      TextField(
+                                        controller: emailCtrl,
+                                        decoration: const InputDecoration(
+                                          labelText: '邮箱地址（发件与收件）',
+                                          hintText: '9705333@qq.com',
+                                        ),
+                                      ),
+                                      TextField(
+                                        controller: tokenCtrl,
+                                        obscureText: obscureToken,
+                                        decoration: InputDecoration(
+                                          labelText: '邮箱 SMTP Token / 授权码',
+                                          hintText: 'QQ邮箱设置->账户中生成的授权码',
+                                          suffixIcon: IconButton(
+                                            icon: Icon(obscureToken
+                                                ? Icons.visibility_off_outlined
+                                                : Icons.visibility_outlined),
+                                            onPressed: () => setDialogState(() {
+                                              obscureToken = !obscureToken;
+                                            }),
+                                          ),
+                                        ),
+                                      ),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            flex: 3,
+                                            child: TextField(
+                                              controller: hostCtrl,
+                                              decoration:
+                                                  const InputDecoration(
+                                                labelText: 'SMTP 服务器',
+                                                hintText: 'smtp.qq.com',
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            flex: 1,
+                                            child: TextField(
+                                              controller: portCtrl,
+                                              keyboardType:
+                                                  TextInputType.number,
+                                              decoration:
+                                                  const InputDecoration(
+                                                labelText: '端口',
+                                                hintText: '465',
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      TextField(
+                                        controller: baseUrlCtrl,
+                                        decoration: const InputDecoration(
+                                          labelText: '授权链接前缀地址（可选）',
+                                          hintText: '如 https://aaa.bbb.ccc',
+                                        ),
+                                      ),
+                                      if (statusMsg.isNotEmpty)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 10),
+                                          child: Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: Text(
+                                              statusMsg,
+                                              style: TextStyle(
+                                                color: statusOk
+                                                    ? Colors.green
+                                                    : Colors.red,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: testing
+                                        ? null
+                                        : () async {
+                                            if (!await saveEmailSettings(
+                                                setDialogState)) {
+                                              return;
+                                            }
+                                            if (tokenCtrl.text.trim().isEmpty) {
+                                              setDialogState(() {
+                                                statusOk = false;
+                                                statusMsg =
+                                                    '请先输入 SMTP Token / 授权码';
+                                              });
+                                              return;
+                                            }
+                                            setDialogState(() {
+                                              testing = true;
+                                              statusOk = true;
+                                              statusMsg = '正在发送测试邮件…';
+                                            });
+                                            final ret =
+                                                await bind.mainGetCommon(
+                                                    key: 'send-web-test-email');
+                                            if (!ctx.mounted) return;
+                                            setDialogState(() {
+                                              testing = false;
+                                              if (ret == 'ok') {
+                                                statusOk = true;
+                                                statusMsg =
+                                                    '测试邮件发送成功，请查收邮箱！';
+                                              } else {
+                                                statusOk = false;
+                                                statusMsg = ret.startsWith(
+                                                        'error:')
+                                                    ? ret.substring(6)
+                                                    : '发送失败: $ret';
+                                              }
+                                            });
+                                          },
+                                    child: Text(
+                                        testing ? '发送中...' : '发送测试邮件'),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: Text(translate('Cancel')),
+                                  ),
+                                  TextButton(
+                                    onPressed: testing
+                                        ? null
+                                        : () async {
+                                            if (!await saveEmailSettings(
+                                                setDialogState)) {
+                                              return;
+                                            }
+                                            if (ctx.mounted) {
+                                              Navigator.pop(ctx, true);
+                                            }
+                                          },
+                                    child: Text(translate('OK')),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                          if (mounted) setState(() {});
+                          if (saved == true) {
+                            showToast('Web 授权邮箱配置已保存');
+                          }
+                        },
+                ),
               if (!hideProxy && !hideServer) divider,
               if (!hideProxy)
                 listTile(

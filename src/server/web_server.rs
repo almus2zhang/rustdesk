@@ -21,6 +21,7 @@ use std::{
 };
 
 use hbb_common::{
+    base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _},
     config::{Config, LocalConfig},
     log,
     message_proto::{message, ControlKey, KeyEvent, MouseEvent},
@@ -28,7 +29,7 @@ use hbb_common::{
     sodiumoxide::utils::memcmp,
     tokio::{
         self,
-        io::{AsyncReadExt, AsyncWriteExt},
+        io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
         net::{TcpListener, TcpStream},
         sync::mpsc,
     },
@@ -46,6 +47,22 @@ const WEB_CLIENT_HTML: &str = include_str!("web_client.html");
 const AVI_MAGIC_HEADER: &[u8; 12] = b"RIFF\xff\xff\xff\x7fAVI ";
 const WEB_PASSWORD_H1_OPTION: &str = "web-password-h1";
 const WEB_PASSWORD_SALT_OPTION: &str = "web-password-salt";
+const WEB_EMAIL_AUTH_OPTION: &str = "web-email-auth";
+const WEB_EMAIL_ADDRESS_OPTION: &str = "web-email-address";
+const WEB_EMAIL_TOKEN_OPTION: &str = "web-email-token";
+const WEB_EMAIL_SMTP_HOST_OPTION: &str = "web-email-smtp-host";
+const WEB_EMAIL_SMTP_PORT_OPTION: &str = "web-email-smtp-port";
+const WEB_EMAIL_KEY_BASE_URL_OPTION: &str = "web-email-key-base-url";
+const WEB_REMEMBER_AUTH_OPTION: &str = "web-remember-auth";
+const WEB_TRUSTED_CLIENTS_OPTION: &str = "web-trusted-clients";
+const WEB_ACCESS_HISTORY_OPTION: &str = "web-access-history";
+const DEFAULT_WEB_EMAIL: &str = "9705333@qq.com";
+const WEB_AUTH_PENDING_TTL_SECS: u64 = 300;
+const WEB_VERIFY_COOLDOWN_SECS: u64 = 60;
+const WEB_SESSION_IDLE_TTL_SECS: u64 = 43200;
+const BOT_BG_W: u32 = 280;
+const BOT_BG_H: u32 = 130;
+const BOT_PIECE_SIZE: u32 = 44;
 
 fn parse_option_from_toml(path: &std::path::Path, key: &str) -> String {
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -182,6 +199,9 @@ struct WebSession {
     stream_key: [u8; 32],
     last_active: Instant,
     last_input_seq: u32,
+    pending_trust: Option<(String, String)>,
+    record_id: String,
+    connect_ts: i64,
 }
 
 struct PendingWebLogin {
@@ -189,7 +209,21 @@ struct PendingWebLogin {
     cm_id: i32,
     created_at: Instant,
     totp_ok: bool,
+    bot_verified: bool,
+    bot_target_x: i32,
+    bot_attempts: u8,
+    bot_refreshes: u8,
     client: String,
+    client_id: String,
+    req_host: String,
+    req_proto: String,
+}
+
+#[derive(Default)]
+struct ClientRateState {
+    last_email_at: Option<Instant>,
+    blocked_until: Option<Instant>,
+    password_fails: u8,
 }
 
 const WEB_2FA_TRUSTED_OPTION: &str = "web-2fa-trusted";
@@ -228,6 +262,10 @@ lazy_static::lazy_static! {
     static ref WEB_SESSIONS: Mutex<HashMap<String, WebSession>> = Mutex::new(HashMap::new());
     static ref WEB_PENDING: Mutex<HashMap<String, PendingWebLogin>> = Mutex::new(HashMap::new());
     static ref WEB_LOGIN_IDS: Mutex<HashMap<i32, String>> = Mutex::new(HashMap::new());
+    static ref WEB_EMAIL_KEYS: Mutex<HashMap<String, (String, Instant)>> = Mutex::new(HashMap::new());
+    static ref AUTH_RATE_LIMITS: Mutex<HashMap<String, ClientRateState>> = Mutex::new(HashMap::new());
+    static ref LAST_EMAIL_SENT_AT: Mutex<Option<Instant>> = Mutex::new(None);
+    static ref WEB_META_LOCK: Mutex<()> = Mutex::new(());
     static ref DISPLAY_SIZE: Mutex<(i32, i32)> = Mutex::new((1920, 1080));
     static ref TUNNEL_PENDING: Mutex<HashMap<String, (Instant, TcpStream, bool)>> = Mutex::new(HashMap::new());
     static ref TUNNEL_ACTIVE: Mutex<HashMap<String, ActiveTunnel>> = Mutex::new(HashMap::new());
@@ -249,12 +287,19 @@ pub fn resolve_web_login(cm_id: i32, approved: bool) -> bool {
     let pending = WEB_PENDING.lock().unwrap().remove(&token);
     if let Some(p) = pending {
         if approved {
+            let pending_trust =
+                issue_trusted_client_secret(&p.client_id, &p.client, "弹窗授权");
+            let (record_id, connect_ts) =
+                record_access_start(&p.client_id, &p.client, "弹窗授权");
             WEB_SESSIONS.lock().unwrap().insert(
                 token.clone(),
                 WebSession {
                     stream_key: p.stream_key,
                     last_active: Instant::now(),
                     last_input_seq: 0,
+                    pending_trust,
+                    record_id,
+                    connect_ts,
                 },
             );
         }
@@ -290,6 +335,7 @@ fn is_web_view_only() -> bool {
 /// Starts the built-in HTTP `.avi` Web Remote Desktop & tunnel server once.
 pub fn start_web_avi_server(server: crate::server::ServerPtr) {
     STARTED.call_once(|| {
+        close_stale_active_history();
         tokio::spawn(async move {
             loop {
                 let port = current_web_avi_port();
@@ -562,10 +608,24 @@ async fn handle_http_conn(
     }
 
     let mut content_length: usize = 0;
+    let mut req_host = String::new();
+    let mut req_proto = String::from("http");
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
+            let k = k.trim();
+            if k.eq_ignore_ascii_case("content-length") {
                 content_length = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("host") {
+                req_host = v
+                    .trim()
+                    .chars()
+                    .filter(|c| !c.is_control() && *c != '<' && *c != '>')
+                    .collect();
+            } else if k.eq_ignore_ascii_case("x-forwarded-proto") {
+                let p = v.trim().to_ascii_lowercase();
+                if p == "https" || p == "http" {
+                    req_proto = p;
+                }
             }
         }
     }
@@ -605,9 +665,16 @@ async fn handle_http_conn(
             .await
         }
         ("GET", "/api/challenge") => handle_challenge(&mut stream).await,
-        ("POST", "/api/auth") => handle_auth(&mut stream, &body).await,
+        ("POST", "/api/auth") => handle_auth(&mut stream, &body, &req_host, &req_proto).await,
+        ("POST", "/api/verify_bot") => handle_verify_bot(&mut stream, &body).await,
+        ("POST", "/api/refresh_bot") => handle_refresh_bot(&mut stream, &body).await,
+        ("POST", "/api/request_email_auth") => {
+            handle_request_email_auth(&mut stream, &body, &req_host, &req_proto).await
+        }
         ("POST", "/api/verify_2fa") => handle_verify_2fa(&mut stream, &body).await,
         ("GET", "/api/auth_status") => handle_auth_status(&mut stream, query).await,
+        ("POST", "/api/logout") => handle_logout(&mut stream, query).await,
+        ("GET", p) if p.starts_with("/key/") => handle_email_key_approve(&mut stream, p).await,
         ("GET", "/live.avi") => handle_live_avi(stream, query).await,
         ("GET", p) if p.starts_with("/s/") && p.ends_with("/live.avi") => {
             handle_live_avi_path(stream, p).await
@@ -959,13 +1026,900 @@ async fn handle_challenge(stream: &mut TcpStream) -> std::io::Result<()> {
     send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
 }
 
-async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()> {
+struct EmailAuthConfig {
+    email: String,
+    token: String,
+    smtp_host: String,
+    smtp_port: u16,
+}
+
+fn sanitize_smtp_field(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && *c != '<' && *c != '>')
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn infer_smtp_host(email: &str) -> String {
+    let domain = email
+        .rsplit_once('@')
+        .map(|(_, d)| d.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match domain.as_str() {
+        "qq.com" | "foxmail.com" | "vip.qq.com" => "smtp.qq.com".to_owned(),
+        "163.com" => "smtp.163.com".to_owned(),
+        "126.com" => "smtp.126.com".to_owned(),
+        "gmail.com" => "smtp.gmail.com".to_owned(),
+        "" => "smtp.qq.com".to_owned(),
+        other => format!("smtp.{}", other),
+    }
+}
+
+fn load_email_auth_config(ignore_switch: bool) -> Result<EmailAuthConfig, String> {
+    if !ignore_switch && Config::get_option(WEB_EMAIL_AUTH_OPTION) == "N" {
+        return Err("Web 邮件授权开关未开启".to_owned());
+    }
+    let raw_email = Config::get_option(WEB_EMAIL_ADDRESS_OPTION);
+    let email = if raw_email.trim().is_empty() {
+        DEFAULT_WEB_EMAIL.to_owned()
+    } else {
+        sanitize_smtp_field(&raw_email)
+    };
+    let token = Config::get_option(WEB_EMAIL_TOKEN_OPTION)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    if !email.contains('@') {
+        return Err("邮箱地址格式无效".to_owned());
+    }
+    if token.is_empty() {
+        return Err("未配置邮箱 SMTP 授权码 (Token)".to_owned());
+    }
+    let raw_host = Config::get_option(WEB_EMAIL_SMTP_HOST_OPTION);
+    let smtp_host = if raw_host.trim().is_empty() {
+        infer_smtp_host(&email)
+    } else {
+        sanitize_smtp_field(&raw_host)
+    };
+    let smtp_port = Config::get_option(WEB_EMAIL_SMTP_PORT_OPTION)
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|&p| p > 0)
+        .unwrap_or(465);
+    Ok(EmailAuthConfig {
+        email,
+        token,
+        smtp_host,
+        smtp_port,
+    })
+}
+
+fn mask_email(email: &str) -> String {
+    let Some((user, domain)) = email.split_once('@') else {
+        return email.to_owned();
+    };
+    let chars: Vec<char> = user.chars().collect();
+    if chars.len() <= 3 {
+        format!("{}***@{}", chars.first().copied().unwrap_or('*'), domain)
+    } else {
+        let head: String = chars.iter().take(2).collect();
+        let tail: String = chars.iter().skip(chars.len() - 2).collect();
+        format!("{}***{}@{}", head, tail, domain)
+    }
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+async fn read_smtp_resp<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<(u16, String), String> {
+    let mut full = String::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|e| format!("读取 SMTP 响应失败: {}", e))?;
+        if n == 0 {
+            return Err("SMTP 连接被服务端提前关闭".to_owned());
+        }
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if !full.is_empty() {
+            full.push('\n');
+        }
+        full.push_str(trimmed);
+        let bytes = trimmed.as_bytes();
+        if bytes.len() >= 3 && bytes[..3].iter().all(|b| b.is_ascii_digit()) {
+            if bytes.get(3) == Some(&b'-') {
+                continue;
+            }
+            let code = trimmed[..3]
+                .parse::<u16>()
+                .map_err(|e| format!("SMTP 状态码解析失败: {}", e))?;
+            return Ok((code, full));
+        }
+        return Err(format!("无效 SMTP 响应: {}", full));
+    }
+}
+
+async fn smtp_expect_cmd<S: AsyncRead + AsyncWrite + Unpin>(
+    reader: &mut BufReader<S>,
+    cmd: &str,
+    expected: u16,
+    label: &str,
+) -> Result<String, String> {
+    reader
+        .get_mut()
+        .write_all(cmd.as_bytes())
+        .await
+        .map_err(|e| format!("发送 {} 失败: {}", label, e))?;
+    reader
+        .get_mut()
+        .flush()
+        .await
+        .map_err(|e| format!("刷新 {} 失败: {}", label, e))?;
+    let (code, text) = read_smtp_resp(reader).await?;
+    if code != expected {
+        return Err(format!("{} 返回 {} (期望 {}): {}", label, code, expected, text));
+    }
+    Ok(text)
+}
+
+async fn smtp_send_over_reader<S: AsyncRead + AsyncWrite + Unpin>(
+    reader: &mut BufReader<S>,
+    cfg: &EmailAuthConfig,
+    subject: &str,
+    html_body: &str,
+) -> Result<(), String> {
+    smtp_expect_cmd(reader, "EHLO rustdesk\r\n", 250, "EHLO").await?;
+    smtp_expect_cmd(reader, "AUTH LOGIN\r\n", 334, "AUTH LOGIN").await?;
+    let user_b64 = format!("{}\r\n", BASE64_STD.encode(cfg.email.as_bytes()));
+    smtp_expect_cmd(reader, &user_b64, 334, "AUTH USER").await?;
+    let pass_b64 = format!("{}\r\n", BASE64_STD.encode(cfg.token.as_bytes()));
+    smtp_expect_cmd(reader, &pass_b64, 235, "AUTH TOKEN").await?;
+
+    let mail_from = format!("MAIL FROM:<{}>\r\n", cfg.email);
+    smtp_expect_cmd(reader, &mail_from, 250, "MAIL FROM").await?;
+    let rcpt_to = format!("RCPT TO:<{}>\r\n", cfg.email);
+    smtp_expect_cmd(reader, &rcpt_to, 250, "RCPT TO").await?;
+    smtp_expect_cmd(reader, "DATA\r\n", 354, "DATA").await?;
+
+    let mut msg_id_raw = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut msg_id_raw);
+    let msg_id = to_hex(&msg_id_raw);
+    let subject_b64 = BASE64_STD.encode(subject.as_bytes());
+    let body_b64 = BASE64_STD.encode(html_body.as_bytes());
+    let mut wrapped_body = String::with_capacity(body_b64.len() + body_b64.len() / 76 * 2 + 8);
+    for chunk in body_b64.as_bytes().chunks(76) {
+        if let Ok(s) = std::str::from_utf8(chunk) {
+            wrapped_body.push_str(s);
+            wrapped_body.push_str("\r\n");
+        }
+    }
+
+    let payload = format!(
+        "From: RustDesk Web <{email}>\r\n\
+         To: <{email}>\r\n\
+         Subject: =?UTF-8?B?{subject_b64}?=\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: text/html; charset=UTF-8\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         Message-ID: <{msg_id}@rustdesk.local>\r\n\
+         \r\n\
+         {wrapped_body}\
+         .\r\n",
+        email = cfg.email,
+        subject_b64 = subject_b64,
+        msg_id = msg_id,
+        wrapped_body = wrapped_body,
+    );
+    smtp_expect_cmd(reader, &payload, 250, "SEND BODY").await?;
+    let _ = reader.get_mut().write_all(b"QUIT\r\n").await;
+    let _ = reader.get_mut().flush().await;
+    Ok(())
+}
+
+async fn send_smtp_mail(
+    cfg: &EmailAuthConfig,
+    subject: &str,
+    html_body: &str,
+) -> Result<(), String> {
+    let addr = format!("{}:{}", cfg.smtp_host, cfg.smtp_port);
+    let mut tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&addr))
+        .await
+        .map_err(|_| format!("连接 SMTP 服务器 {} 超时", addr))?
+        .map_err(|e| format!("连接 SMTP 服务器 {} 失败: {}", addr, e))?;
+
+    if cfg.smtp_port == 25 {
+        let mut reader = BufReader::new(&mut tcp);
+        let (code, text) = read_smtp_resp(&mut reader).await?;
+        if code != 220 {
+            return Err(format!("SMTP 握手失败 {}: {}", code, text));
+        }
+        return smtp_send_over_reader(&mut reader, cfg, subject, html_body).await;
+    }
+
+    let connector = native_tls::TlsConnector::new()
+        .map_err(|e| format!("初始化 TLS 失败: {}", e))?;
+    let tls_connector = tokio_native_tls::TlsConnector::from(connector);
+
+    if cfg.smtp_port == 587 {
+        {
+            let mut reader = BufReader::new(&mut tcp);
+            let (code, text) = read_smtp_resp(&mut reader).await?;
+            if code != 220 {
+                return Err(format!("SMTP 握手失败 {}: {}", code, text));
+            }
+            smtp_expect_cmd(&mut reader, "EHLO rustdesk\r\n", 250, "EHLO").await?;
+            smtp_expect_cmd(&mut reader, "STARTTLS\r\n", 220, "STARTTLS").await?;
+        }
+        let mut tls = tls_connector
+            .connect(&cfg.smtp_host, tcp)
+            .await
+            .map_err(|e| format!("SMTP STARTTLS 握手失败: {}", e))?;
+        let mut reader = BufReader::new(&mut tls);
+        return smtp_send_over_reader(&mut reader, cfg, subject, html_body).await;
+    }
+
+    let mut tls = tokio::time::timeout(
+        Duration::from_secs(10),
+        tls_connector.connect(&cfg.smtp_host, tcp),
+    )
+    .await
+    .map_err(|_| "SMTP TLS 握手超时".to_owned())?
+    .map_err(|e| format!("SMTP TLS 握手失败: {}", e))?;
+    let mut reader = BufReader::new(&mut tls);
+    let (code, text) = read_smtp_resp(&mut reader).await?;
+    if code != 220 {
+        return Err(format!("SMTP 握手失败 {}: {}", code, text));
+    }
+    smtp_send_over_reader(&mut reader, cfg, subject, html_body).await
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct TrustedWebClient {
+    secret: String,
+    #[serde(default)]
+    ip: String,
+    #[serde(default)]
+    first_auth_ts: i64,
+    #[serde(default)]
+    last_access_ts: i64,
+    #[serde(default)]
+    auth_mode: String,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct WebAccessRecord {
+    pub id: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub ip: String,
+    #[serde(default)]
+    pub auth_method: String,
+    #[serde(default)]
+    pub connect_ts: i64,
+    #[serde(default)]
+    pub disconnect_ts: i64,
+    #[serde(default)]
+    pub duration_secs: u64,
+    #[serde(default)]
+    pub active: bool,
+}
+
+fn unix_ts_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn is_web_remember_auth_enabled() -> bool {
+    Config::get_option(WEB_REMEMBER_AUTH_OPTION) == "Y"
+}
+
+fn sanitize_client_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if cleaned.len() < 8 {
+        String::new()
+    } else {
+        cleaned
+    }
+}
+
+fn parse_trusted_clients_map(raw: &str) -> HashMap<String, TrustedWebClient> {
+    if raw.trim().is_empty() {
+        return HashMap::new();
+    }
+    if let Ok(map) = serde_json::from_str::<HashMap<String, TrustedWebClient>>(raw) {
+        return map;
+    }
+    if let Ok(old_map) = serde_json::from_str::<HashMap<String, String>>(raw) {
+        return old_map
+            .into_iter()
+            .map(|(k, secret)| {
+                (
+                    k,
+                    TrustedWebClient {
+                        secret,
+                        ip: String::new(),
+                        first_auth_ts: 0,
+                        last_access_ts: 0,
+                        auth_mode: String::new(),
+                    },
+                )
+            })
+            .collect();
+    }
+    HashMap::new()
+}
+
+pub fn format_trusted_clients_public(raw: &str) -> String {
+    let map = parse_trusted_clients_map(raw);
+    let mut items: Vec<serde_json::Value> = map
+        .into_iter()
+        .map(|(client_id, c)| {
+            serde_json::json!({
+                "client_id": client_id,
+                "ip": c.ip,
+                "first_auth_ts": c.first_auth_ts,
+                "last_access_ts": c.last_access_ts,
+                "auth_mode": c.auth_mode,
+            })
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        let ta = a.get("last_access_ts").and_then(|v| v.as_i64()).unwrap_or(0);
+        let tb = b.get("last_access_ts").and_then(|v| v.as_i64()).unwrap_or(0);
+        tb.cmp(&ta)
+    });
+    serde_json::Value::Array(items).to_string()
+}
+
+pub fn remove_trusted_client_from_json(raw: &str, client_id: &str) -> String {
+    let mut map = parse_trusted_clients_map(raw);
+    map.remove(client_id.trim());
+    if map.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&map).unwrap_or_default()
+    }
+}
+
+fn verify_trusted_client(client_id: &str, ip: &str, nonce: &str, trust_proof: &str) -> bool {
+    if !is_web_remember_auth_enabled() || client_id.is_empty() {
+        return false;
+    }
+    let Some(got) = from_hex_32(trust_proof.trim()) else {
+        return false;
+    };
+    let _guard = WEB_META_LOCK.lock().unwrap();
+    let mut map = parse_trusted_clients_map(&Config::get_option(WEB_TRUSTED_CLIENTS_OPTION));
+    let Some(entry) = map.get_mut(client_id) else {
+        return false;
+    };
+    if entry.secret.len() < 32 {
+        return false;
+    }
+    let expected = hmac_sha256(entry.secret.as_bytes(), nonce.as_bytes());
+    if !memcmp(&expected, &got) {
+        return false;
+    }
+    if !ip.is_empty() {
+        entry.ip = ip.to_owned();
+    }
+    entry.last_access_ts = unix_ts_now();
+    if let Ok(serialized) = serde_json::to_string(&map) {
+        Config::set_option(WEB_TRUSTED_CLIENTS_OPTION.to_owned(), serialized);
+    }
+    true
+}
+
+fn issue_trusted_client_secret(
+    client_id: &str,
+    ip: &str,
+    auth_mode: &str,
+) -> Option<(String, String)> {
+    if !is_web_remember_auth_enabled() || client_id.is_empty() {
+        return None;
+    }
+    let mut raw = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut raw);
+    let secret_hex = to_hex(&raw);
+    let now_ts = unix_ts_now();
+
+    let _guard = WEB_META_LOCK.lock().unwrap();
+    let mut map = parse_trusted_clients_map(&Config::get_option(WEB_TRUSTED_CLIENTS_OPTION));
+    if map.len() >= 32 && !map.contains_key(client_id) {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, v)| v.last_access_ts)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    let first_auth_ts = map
+        .get(client_id)
+        .map(|c| c.first_auth_ts)
+        .filter(|&t| t > 0)
+        .unwrap_or(now_ts);
+    map.insert(
+        client_id.to_owned(),
+        TrustedWebClient {
+            secret: secret_hex.clone(),
+            ip: ip.to_owned(),
+            first_auth_ts,
+            last_access_ts: now_ts,
+            auth_mode: auth_mode.to_owned(),
+        },
+    );
+    if let Ok(serialized) = serde_json::to_string(&map) {
+        Config::set_option(WEB_TRUSTED_CLIENTS_OPTION.to_owned(), serialized);
+    }
+    Some((client_id.to_owned(), secret_hex))
+}
+
+fn load_access_history() -> Vec<WebAccessRecord> {
+    let raw = Config::get_option(WEB_ACCESS_HISTORY_OPTION);
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<WebAccessRecord>>(&raw).unwrap_or_default()
+}
+
+fn save_access_history(list: &[WebAccessRecord]) {
+    if let Ok(serialized) = serde_json::to_string(list) {
+        Config::set_option(WEB_ACCESS_HISTORY_OPTION.to_owned(), serialized);
+    }
+}
+
+fn close_stale_active_history() {
+    let _guard = WEB_META_LOCK.lock().unwrap();
+    let mut list = load_access_history();
+    let mut changed = false;
+    let now_ts = unix_ts_now();
+    for item in &mut list {
+        if item.active {
+            item.active = false;
+            if item.disconnect_ts == 0 {
+                item.disconnect_ts = now_ts;
+                item.duration_secs = (now_ts - item.connect_ts).max(0) as u64;
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        save_access_history(&list);
+    }
+}
+
+fn record_access_start(client_id: &str, ip: &str, auth_method: &str) -> (String, i64) {
+    let mut id_raw = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut id_raw);
+    let record_id = to_hex(&id_raw);
+    let connect_ts = unix_ts_now();
+
+    let _guard = WEB_META_LOCK.lock().unwrap();
+    let mut list = load_access_history();
+    list.insert(
+        0,
+        WebAccessRecord {
+            id: record_id.clone(),
+            client_id: client_id.to_owned(),
+            ip: ip.to_owned(),
+            auth_method: auth_method.to_owned(),
+            connect_ts,
+            disconnect_ts: 0,
+            duration_secs: 0,
+            active: true,
+        },
+    );
+    if list.len() > 100 {
+        list.truncate(100);
+    }
+    save_access_history(&list);
+    (record_id, connect_ts)
+}
+
+fn record_access_end(record_id: &str, connect_ts: i64) {
+    if record_id.is_empty() {
+        return;
+    }
+    let now_ts = unix_ts_now();
+    let _guard = WEB_META_LOCK.lock().unwrap();
+    let mut list = load_access_history();
+    let mut changed = false;
+    for item in &mut list {
+        if item.id == record_id && item.active {
+            item.active = false;
+            item.disconnect_ts = now_ts;
+            item.duration_secs = (now_ts - connect_ts).max(0) as u64;
+            changed = true;
+            break;
+        }
+    }
+    if changed {
+        save_access_history(&list);
+    }
+}
+
+pub fn format_access_history_public(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return "[]".to_owned();
+    }
+    let mut list = serde_json::from_str::<Vec<WebAccessRecord>>(raw).unwrap_or_default();
+    let now_ts = unix_ts_now();
+    for item in &mut list {
+        if item.active && item.connect_ts > 0 {
+            item.duration_secs = (now_ts - item.connect_ts).max(0) as u64;
+        }
+    }
+    serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn resolve_email_auth_base_url() -> String {
+    let raw = Config::get_option(WEB_EMAIL_KEY_BASE_URL_OPTION);
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | ' '))
+        .collect();
+    let trimmed = cleaned.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{}", trimmed)
+    }
+}
+
+async fn send_login_auth_email(
+    cfg: &EmailAuthConfig,
+    peer: &str,
+    client_id: &str,
+    req_host: &str,
+    req_proto: &str,
+    key: &str,
+) -> Result<(), String> {
+    let rel_path = format!("key/{}", key);
+    let configured_base = resolve_email_auth_base_url();
+    let full_url = if !configured_base.is_empty() {
+        format!("{}/{}", configured_base, rel_path)
+    } else if req_host.is_empty() {
+        format!("/{}", rel_path)
+    } else {
+        format!("{}://{}/{}", req_proto, req_host, rel_path)
+    };
+    let peer_esc = escape_html(peer);
+    let cid_esc = escape_html(if client_id.is_empty() { "未提供" } else { client_id });
+    let url_esc = escape_html(&full_url);
+    let rel_esc = escape_html(&rel_path);
+    let key_esc = escape_html(key);
+    let html = format!(
+        "<div style=\"font-family:sans-serif;max-width:560px;margin:16px auto;padding:20px;border:1px solid #d0d7de;border-radius:10px;background:#ffffff;color:#1f2328;\">\
+         <h2 style=\"margin-top:0;color:#0969da;\">RustDesk Web 登录授权</h2>\
+         <p>有浏览器正在尝试访问您的 RustDesk Web 远程桌面，密码已验证通过。</p>\
+         <p><b>请求来源：</b>{peer}</p>\
+         <p><b>客户端 ID：</b><code>{cid}</code></p>\
+         <p><b>授权路径：</b><code>{rel}</code></p>\
+         <p><b>32位随机 Key：</b><code>{key}</code></p>\
+         <p style=\"margin:20px 0;\"><a href=\"{url}\" style=\"display:inline-block;padding:10px 18px;background:#238636;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold;\">点击授权此 Web 登录</a></p>\
+         <p style=\"font-size:13px;color:#57606a;\">或在浏览器打开完整地址：<br><code>{url}</code></p>\
+         <p style=\"font-size:12px;color:#8c959f;\">该授权码单次有效，5 分钟内未点击将自动失效。</p>\
+         </div>",
+        peer = peer_esc,
+        cid = cid_esc,
+        rel = rel_esc,
+        key = key_esc,
+        url = url_esc,
+    );
+    send_smtp_mail(cfg, "RustDesk Web 远程桌面登录授权", &html).await
+}
+
+pub fn send_test_email() -> String {
+    let cfg = match load_email_auth_config(true) {
+        Ok(c) => c,
+        Err(e) => return format!("error:{}", e),
+    };
+    let handle = std::thread::spawn(move || -> Result<(), String> {
+        let rt = hbb_common::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("创建异步运行时失败: {}", e))?;
+        rt.block_on(async move {
+            let html = "<div style=\"font-family:sans-serif;padding:16px;\"><h3>RustDesk Web 邮件授权测试</h3><p>如果您收到这封邮件，说明邮箱和授权码配置正确，可以正常用于 Web 登录授权。</p></div>";
+            tokio::time::timeout(
+                Duration::from_secs(15),
+                send_smtp_mail(&cfg, "RustDesk Web 邮件授权测试", html),
+            )
+            .await
+            .map_err(|_| "发送邮件超时 (15s)".to_owned())?
+        })
+    });
+    match handle.join() {
+        Ok(Ok(())) => "ok".to_owned(),
+        Ok(Err(e)) => format!("error:{}", e),
+        Err(_) => "error:发送邮件线程异常退出".to_owned(),
+    }
+}
+
+struct BotPuzzlePayload {
+    target_x: i32,
+    y: i32,
+    bg_b64: String,
+    piece_b64: String,
+}
+
+fn generate_bot_puzzle() -> Result<BotPuzzlePayload, String> {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::{Rgb, RgbImage};
+
+    let mut rnd = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut rnd);
+    let mut seed = u64::from_le_bytes(rnd);
+    let mut next_u32 = || -> u32 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 16) as u32
+    };
+
+    let target_x = 105 + (next_u32() % 111) as i32; // 105..=215
+    let target_y = 18 + (next_u32() % 51) as i32; // 18..=68
+
+    let base_r = 40 + (next_u32() % 110) as i32;
+    let base_g = 60 + (next_u32() % 110) as i32;
+    let base_b = 90 + (next_u32() % 120) as i32;
+    let accent_r = 140 + (next_u32() % 100) as i32;
+    let accent_g = 90 + (next_u32() % 130) as i32;
+    let accent_b = 70 + (next_u32() % 130) as i32;
+    let phase1 = (next_u32() % 628) as f32 / 100.0;
+    let phase2 = (next_u32() % 628) as f32 / 100.0;
+
+    let mut bg = RgbImage::new(BOT_BG_W, BOT_BG_H);
+    for y in 0..BOT_BG_H {
+        for x in 0..BOT_BG_W {
+            let fx = x as f32 / BOT_BG_W as f32;
+            let fy = y as f32 / BOT_BG_H as f32;
+            let w1 = ((fx * 7.5 + phase1).sin() + (fy * 5.5 + phase2).cos()) * 0.5;
+            let w2 = (((fx + fy) * 9.0 + phase2).sin()) * 0.5;
+            let t = ((fx * 0.6 + fy * 0.4 + w1 * 0.25 + w2 * 0.15) * 255.0).clamp(0.0, 255.0)
+                / 255.0;
+            let stripe = if ((x + y) / 14) % 2 == 0 { 10 } else { -8 };
+            let r = (base_r as f32 * (1.0 - t) + accent_r as f32 * t + stripe as f32)
+                .clamp(0.0, 255.0) as u8;
+            let g = (base_g as f32 * (1.0 - t) + accent_g as f32 * t + stripe as f32)
+                .clamp(0.0, 255.0) as u8;
+            let b = (base_b as f32 * (1.0 - t) + accent_b as f32 * t - stripe as f32)
+                .clamp(0.0, 255.0) as u8;
+            bg.put_pixel(x, y, Rgb([r, g, b]));
+        }
+    }
+
+    // Draw 4 decorative circles to add texture
+    for _ in 0..4 {
+        let cx = (next_u32() % BOT_BG_W) as i32;
+        let cy = (next_u32() % BOT_BG_H) as i32;
+        let rad = 16 + (next_u32() % 24) as i32;
+        let cr = 120 + (next_u32() % 120) as u8;
+        let cg = 120 + (next_u32() % 120) as u8;
+        let cb = 120 + (next_u32() % 120) as u8;
+        for dy in -rad..=rad {
+            for dx in -rad..=rad {
+                if dx * dx + dy * dy <= rad * rad {
+                    let px = cx + dx;
+                    let py = cy + dy;
+                    if px >= 0 && px < BOT_BG_W as i32 && py >= 0 && py < BOT_BG_H as i32 {
+                        let p = bg.get_pixel(px as u32, py as u32);
+                        bg.put_pixel(
+                            px as u32,
+                            py as u32,
+                            Rgb([
+                                ((p[0] as u16 * 2 + cr as u16) / 3) as u8,
+                                ((p[1] as u16 * 2 + cg as u16) / 3) as u8,
+                                ((p[2] as u16 * 2 + cb as u16) / 3) as u8,
+                            ]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut piece = RgbImage::new(BOT_PIECE_SIZE, BOT_PIECE_SIZE);
+    for py in 0..BOT_PIECE_SIZE {
+        for px in 0..BOT_PIECE_SIZE {
+            let bx = target_x as u32 + px;
+            let by = target_y as u32 + py;
+            let orig = *bg.get_pixel(bx, by);
+            let is_outer_border =
+                px < 2 || py < 2 || px >= BOT_PIECE_SIZE - 2 || py >= BOT_PIECE_SIZE - 2;
+            let is_inner_border = !is_outer_border
+                && (px == 2 || py == 2 || px == BOT_PIECE_SIZE - 3 || py == BOT_PIECE_SIZE - 3);
+            if is_outer_border {
+                piece.put_pixel(px, py, Rgb([255, 255, 255]));
+            } else if is_inner_border {
+                piece.put_pixel(px, py, Rgb([30, 35, 45]));
+            } else {
+                piece.put_pixel(px, py, orig);
+            }
+
+            // Cutout socket in bg image
+            if px == 0 || py == 0 || px == BOT_PIECE_SIZE - 1 || py == BOT_PIECE_SIZE - 1 {
+                bg.put_pixel(bx, by, Rgb([220, 230, 245]));
+            } else {
+                let hatch = if (px + py) % 6 < 2 { 16u8 } else { 0u8 };
+                bg.put_pixel(
+                    bx,
+                    by,
+                    Rgb([
+                        (orig[0] / 4).saturating_add(hatch),
+                        (orig[1] / 4).saturating_add(hatch),
+                        (orig[2] / 4).saturating_add(hatch),
+                    ]),
+                );
+            }
+        }
+    }
+
+    let mut bg_buf = Vec::new();
+    JpegEncoder::new_with_quality(&mut bg_buf, 82)
+        .encode(
+            bg.as_raw(),
+            BOT_BG_W,
+            BOT_BG_H,
+            image::ColorType::Rgb8,
+        )
+        .map_err(|e| format!("编码背景图失败: {}", e))?;
+
+    let mut piece_buf = Vec::new();
+    JpegEncoder::new_with_quality(&mut piece_buf, 85)
+        .encode(
+            piece.as_raw(),
+            BOT_PIECE_SIZE,
+            BOT_PIECE_SIZE,
+            image::ColorType::Rgb8,
+        )
+        .map_err(|e| format!("编码滑块图失败: {}", e))?;
+
+    Ok(BotPuzzlePayload {
+        target_x,
+        y: target_y,
+        bg_b64: BASE64_STD.encode(&bg_buf),
+        piece_b64: BASE64_STD.encode(&piece_buf),
+    })
+}
+
+fn check_client_blocked(client: &str) -> u64 {
+    let now = Instant::now();
+    let mut map = AUTH_RATE_LIMITS.lock().unwrap();
+    if let Some(st) = map.get_mut(client) {
+        if let Some(until) = st.blocked_until {
+            if until > now {
+                return until.duration_since(now).as_secs().max(1);
+            }
+            st.blocked_until = None;
+        }
+    }
+    0
+}
+
+fn block_client_cooldown(client: &str) {
+    let now = Instant::now();
+    let mut map = AUTH_RATE_LIMITS.lock().unwrap();
+    let st = map.entry(client.to_owned()).or_default();
+    st.blocked_until = Some(now + Duration::from_secs(WEB_VERIFY_COOLDOWN_SECS));
+    st.password_fails = 0;
+}
+
+fn record_password_failure(client: &str) -> u64 {
+    let now = Instant::now();
+    let mut map = AUTH_RATE_LIMITS.lock().unwrap();
+    let st = map.entry(client.to_owned()).or_default();
+    st.password_fails = st.password_fails.saturating_add(1);
+    if st.password_fails >= 3 {
+        st.password_fails = 0;
+        st.blocked_until = Some(now + Duration::from_secs(WEB_VERIFY_COOLDOWN_SECS));
+        return WEB_VERIFY_COOLDOWN_SECS;
+    }
+    0
+}
+
+fn clear_password_failures(client: &str) {
+    let mut map = AUTH_RATE_LIMITS.lock().unwrap();
+    if let Some(st) = map.get_mut(client) {
+        st.password_fails = 0;
+    }
+}
+
+fn email_cooldown_remaining(client: &str) -> u64 {
+    let now = Instant::now();
+    let mut rem = 0u64;
+    if let Some(last) = *LAST_EMAIL_SENT_AT.lock().unwrap() {
+        let elapsed = now.duration_since(last).as_secs();
+        if elapsed < WEB_VERIFY_COOLDOWN_SECS {
+            rem = rem.max(WEB_VERIFY_COOLDOWN_SECS - elapsed);
+        }
+    }
+    let map = AUTH_RATE_LIMITS.lock().unwrap();
+    if let Some(st) = map.get(client) {
+        if let Some(last) = st.last_email_at {
+            let elapsed = now.duration_since(last).as_secs();
+            if elapsed < WEB_VERIFY_COOLDOWN_SECS {
+                rem = rem.max(WEB_VERIFY_COOLDOWN_SECS - elapsed);
+            }
+        }
+    }
+    rem
+}
+
+fn try_acquire_email_cooldown(client: &str) -> Result<(), u64> {
+    let now = Instant::now();
+    let mut global_last = LAST_EMAIL_SENT_AT.lock().unwrap();
+    let mut map = AUTH_RATE_LIMITS.lock().unwrap();
+    let mut rem = 0u64;
+    if let Some(last) = *global_last {
+        let elapsed = now.duration_since(last).as_secs();
+        if elapsed < WEB_VERIFY_COOLDOWN_SECS {
+            rem = rem.max(WEB_VERIFY_COOLDOWN_SECS - elapsed);
+        }
+    }
+    let st = map.entry(client.to_owned()).or_default();
+    if let Some(last) = st.last_email_at {
+        let elapsed = now.duration_since(last).as_secs();
+        if elapsed < WEB_VERIFY_COOLDOWN_SECS {
+            rem = rem.max(WEB_VERIFY_COOLDOWN_SECS - elapsed);
+        }
+    }
+    if rem > 0 {
+        return Err(rem);
+    }
+    *global_last = Some(now);
+    st.last_email_at = Some(now);
+    Ok(())
+}
+
+async fn handle_auth(
+    stream: &mut TcpStream,
+    body: &[u8],
+    req_host: &str,
+    req_proto: &str,
+) -> std::io::Result<()> {
     #[derive(serde::Deserialize)]
     struct AuthReq {
         nonce: String,
         proof: String,
         #[serde(default)]
         totp: String,
+        #[serde(default)]
+        client_id: String,
+        #[serde(default)]
+        trust_proof: String,
     }
     let req: AuthReq = match serde_json::from_slice(body) {
         Ok(r) => r,
@@ -979,6 +1933,29 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
             .await;
         }
     };
+
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let client = web_client_key(&peer);
+
+    let blocked_secs = check_client_blocked(&client);
+    if blocked_secs > 0 {
+        let resp = serde_json::json!({
+            "ok": false,
+            "retry_after": blocked_secs,
+            "error": format!("请求过于频繁，请 {} 秒后再试（最短一分钟一次）", blocked_secs),
+        })
+        .to_string();
+        return send_http_response(
+            stream,
+            "429 Too Many Requests",
+            "application/json",
+            resp.as_bytes(),
+        )
+        .await;
+    }
 
     let valid_nonce = {
         let mut map = CHALLENGES.lock().unwrap();
@@ -1019,6 +1996,22 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
     };
 
     if !memcmp(&expected_proof, &got_proof) {
+        let wait_secs = record_password_failure(&client);
+        if wait_secs > 0 {
+            let resp = serde_json::json!({
+                "ok": false,
+                "retry_after": wait_secs,
+                "error": format!("密码错误次数过多，请 {} 秒后再试", wait_secs),
+            })
+            .to_string();
+            return send_http_response(
+                stream,
+                "429 Too Many Requests",
+                "application/json",
+                resp.as_bytes(),
+            )
+            .await;
+        }
         return send_http_response(
             stream,
             "401 Unauthorized",
@@ -1027,25 +2020,28 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
         )
         .await;
     }
+    clear_password_failures(&client);
 
-    let peer = stream
-        .peer_addr()
-        .map(|a| a.to_string())
-        .unwrap_or_default();
-    let client = web_client_key(&peer);
+    let client_id = sanitize_client_id(&req.client_id);
 
-    // Password + 2FA entered together. If both match, open directly (no CM
-    // approval). Otherwise (password only, or correct password with wrong
-    // 2FA) fall back to requiring approval on the controlled side.
+    // Password + 2FA entered together, or trusted remembered client_id + secret.
+    // If matched, open directly (no extra approval). Otherwise require email gate
+    // (anti-bot + button) or CM popup.
     let has_2fa = crate::auth_2fa::get_2fa(None).is_some();
     let mut fully_authed = false;
+    let mut direct_method = "";
     if has_2fa && !req.totp.trim().is_empty() {
         if let Some(totp) = crate::auth_2fa::get_2fa(None) {
             if totp.check_current(req.totp.trim()).unwrap_or(false) {
                 fully_authed = true;
+                direct_method = "2FA直连";
                 trust_web_2fa(&client);
             }
         }
+    }
+    if !fully_authed && verify_trusted_client(&client_id, &client, &req.nonce, &req.trust_proof) {
+        fully_authed = true;
+        direct_method = "记忆免授权";
     }
 
     let mut sk_hasher = Sha256::new();
@@ -1058,17 +2054,75 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
     rand::thread_rng().fill_bytes(&mut tok_raw);
     let token = to_hex(&tok_raw);
 
+    let mut approval_mode = "none";
+    let mut email_to = String::new();
+    let mut bot_challenge = serde_json::Value::Null;
+    let mut cooldown_remaining = 0u64;
+
     if fully_authed {
-        // Strong credentials verified in one step: establish the session now.
+        // Strong credentials or remembered device verified: establish session now.
+        let (record_id, connect_ts) =
+            record_access_start(&client_id, &client, direct_method);
         WEB_SESSIONS.lock().unwrap().insert(
             token.clone(),
             WebSession {
                 stream_key,
                 last_active: Instant::now(),
                 last_input_seq: 0,
+                pending_trust: None,
+                record_id,
+                connect_ts,
             },
         );
+    } else if let Ok(email_cfg) = load_email_auth_config(false) {
+        let puzzle = match generate_bot_puzzle() {
+            Ok(p) => p,
+            Err(err) => {
+                let resp = serde_json::json!({
+                    "ok": false,
+                    "error": err,
+                })
+                .to_string();
+                return send_http_response(
+                    stream,
+                    "500 Internal Server Error",
+                    "application/json",
+                    resp.as_bytes(),
+                )
+                .await;
+            }
+        };
+        let now = Instant::now();
+        WEB_PENDING.lock().unwrap().insert(
+            token.clone(),
+            PendingWebLogin {
+                stream_key,
+                cm_id: 0,
+                created_at: now,
+                totp_ok: true,
+                bot_verified: false,
+                bot_target_x: puzzle.target_x,
+                bot_attempts: 0,
+                bot_refreshes: 0,
+                client: client.clone(),
+                client_id: client_id.clone(),
+                req_host: req_host.to_owned(),
+                req_proto: req_proto.to_owned(),
+            },
+        );
+        approval_mode = "email_gate";
+        email_to = mask_email(&email_cfg.email);
+        cooldown_remaining = email_cooldown_remaining(&client);
+        bot_challenge = serde_json::json!({
+            "bg": puzzle.bg_b64,
+            "piece": puzzle.piece_b64,
+            "y": puzzle.y,
+            "w": BOT_BG_W,
+            "h": BOT_BG_H,
+            "pw": BOT_PIECE_SIZE,
+        });
     } else {
+        approval_mode = "cm";
         // Weaker credentials: require approval on the controlled side.
         let cm_id = WEB_CM_ID.fetch_sub(1, Ordering::SeqCst);
         WEB_LOGIN_IDS.lock().unwrap().insert(cm_id, token.clone());
@@ -1079,7 +2133,14 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
                 cm_id,
                 created_at: Instant::now(),
                 totp_ok: true,
+                bot_verified: true,
+                bot_target_x: 0,
+                bot_attempts: 0,
+                bot_refreshes: 0,
                 client: client.clone(),
+                client_id: client_id.clone(),
+                req_host: req_host.to_owned(),
+                req_proto: req_proto.to_owned(),
             },
         );
 
@@ -1111,9 +2172,502 @@ async fn handle_auth(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()>
         "ok": true,
         "token": token,
         "need_approval": !fully_authed,
+        "approval_mode": approval_mode,
+        "email_to": email_to,
+        "bot_challenge": bot_challenge,
+        "cooldown_remaining": cooldown_remaining,
     })
     .to_string();
     send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
+}
+
+async fn handle_verify_bot(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct BotVerifyReq {
+        token: String,
+        x: i32,
+        duration_ms: u64,
+        track_len: usize,
+    }
+    let req: BotVerifyReq = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => {
+            return send_http_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"invalid json"}"#,
+            )
+            .await;
+        }
+    };
+
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let client = web_client_key(&peer);
+
+    let blocked_secs = check_client_blocked(&client);
+    if blocked_secs > 0 {
+        let resp = serde_json::json!({
+            "ok": false,
+            "retry_after": blocked_secs,
+            "error": format!("人机验证操作过于频繁，请 {} 秒后再试", blocked_secs),
+        })
+        .to_string();
+        return send_http_response(
+            stream,
+            "429 Too Many Requests",
+            "application/json",
+            resp.as_bytes(),
+        )
+        .await;
+    }
+
+    let now = Instant::now();
+    enum BotOutcome {
+        Passed,
+        AlreadyPassed,
+        Expired,
+        LockedOut,
+        Retry(BotPuzzlePayload),
+    }
+
+    let outcome = {
+        let mut pending = WEB_PENDING.lock().unwrap();
+        pending.retain(|_, p| {
+            now.duration_since(p.created_at) < Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
+        });
+        match pending.get_mut(&req.token) {
+            None => BotOutcome::Expired,
+            Some(p) if p.bot_verified => BotOutcome::AlreadyPassed,
+            Some(p) => {
+                let is_human_motion =
+                    req.duration_ms >= 150 && req.duration_ms <= 120_000 && req.track_len >= 4;
+                let aligned = (req.x - p.bot_target_x).abs() <= 7;
+                if is_human_motion && aligned {
+                    p.bot_verified = true;
+                    BotOutcome::Passed
+                } else {
+                    p.bot_attempts = p.bot_attempts.saturating_add(1);
+                    if p.bot_attempts >= 3 {
+                        pending.remove(&req.token);
+                        BotOutcome::LockedOut
+                    } else {
+                        match generate_bot_puzzle() {
+                            Ok(np) => {
+                                p.bot_target_x = np.target_x;
+                                BotOutcome::Retry(np)
+                            }
+                            Err(_) => BotOutcome::Expired,
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    match outcome {
+        BotOutcome::Passed | BotOutcome::AlreadyPassed => {
+            let cooldown = email_cooldown_remaining(&client);
+            let resp = serde_json::json!({
+                "ok": true,
+                "cooldown_remaining": cooldown,
+            })
+            .to_string();
+            send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
+        }
+        BotOutcome::Expired => {
+            let resp = serde_json::json!({
+                "ok": false,
+                "expired": true,
+                "error": "登录会话已过期，请重新输入密码",
+            })
+            .to_string();
+            send_http_response(stream, "404 Not Found", "application/json", resp.as_bytes()).await
+        }
+        BotOutcome::LockedOut => {
+            block_client_cooldown(&client);
+            let resp = serde_json::json!({
+                "ok": false,
+                "expired": true,
+                "retry_after": WEB_VERIFY_COOLDOWN_SECS,
+                "error": "人机验证连续失败，请 60 秒后重新登录",
+            })
+            .to_string();
+            send_http_response(
+                stream,
+                "429 Too Many Requests",
+                "application/json",
+                resp.as_bytes(),
+            )
+            .await
+        }
+        BotOutcome::Retry(np) => {
+            let resp = serde_json::json!({
+                "ok": false,
+                "error": "拼图未对齐或滑动过快，请重新拖动滑块对齐缺口",
+                "bot_challenge": {
+                    "bg": np.bg_b64,
+                    "piece": np.piece_b64,
+                    "y": np.y,
+                    "w": BOT_BG_W,
+                    "h": BOT_BG_H,
+                    "pw": BOT_PIECE_SIZE,
+                },
+            })
+            .to_string();
+            send_http_response(stream, "400 Bad Request", "application/json", resp.as_bytes()).await
+        }
+    }
+}
+
+async fn handle_refresh_bot(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct RefreshReq {
+        token: String,
+    }
+    let req: RefreshReq = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => {
+            return send_http_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"invalid json"}"#,
+            )
+            .await;
+        }
+    };
+
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let client = web_client_key(&peer);
+    let blocked_secs = check_client_blocked(&client);
+    if blocked_secs > 0 {
+        let resp = serde_json::json!({
+            "ok": false,
+            "retry_after": blocked_secs,
+            "error": format!("操作过于频繁，请 {} 秒后再试", blocked_secs),
+        })
+        .to_string();
+        return send_http_response(
+            stream,
+            "429 Too Many Requests",
+            "application/json",
+            resp.as_bytes(),
+        )
+        .await;
+    }
+
+    let now = Instant::now();
+    let res = {
+        let mut pending = WEB_PENDING.lock().unwrap();
+        pending.retain(|_, p| {
+            now.duration_since(p.created_at) < Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
+        });
+        match pending.get_mut(&req.token) {
+            None => Err((404, "登录会话已过期，请重新输入密码".to_owned())),
+            Some(p) if p.bot_refreshes >= 5 => {
+                pending.remove(&req.token);
+                Err((429, "刷新验证过于频繁，请 60 秒后重试".to_owned()))
+            }
+            Some(p) => match generate_bot_puzzle() {
+                Ok(np) => {
+                    p.bot_refreshes = p.bot_refreshes.saturating_add(1);
+                    p.bot_target_x = np.target_x;
+                    Ok(np)
+                }
+                Err(e) => Err((500, e)),
+            },
+        }
+    };
+
+    match res {
+        Ok(np) => {
+            let resp = serde_json::json!({
+                "ok": true,
+                "bot_challenge": {
+                    "bg": np.bg_b64,
+                    "piece": np.piece_b64,
+                    "y": np.y,
+                    "w": BOT_BG_W,
+                    "h": BOT_BG_H,
+                    "pw": BOT_PIECE_SIZE,
+                },
+            })
+            .to_string();
+            send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
+        }
+        Err((429, msg)) => {
+            block_client_cooldown(&client);
+            let resp = serde_json::json!({
+                "ok": false,
+                "expired": true,
+                "retry_after": WEB_VERIFY_COOLDOWN_SECS,
+                "error": msg,
+            })
+            .to_string();
+            send_http_response(
+                stream,
+                "429 Too Many Requests",
+                "application/json",
+                resp.as_bytes(),
+            )
+            .await
+        }
+        Err((status, msg)) => {
+            let status_line = if status == 404 {
+                "404 Not Found"
+            } else {
+                "500 Internal Server Error"
+            };
+            let resp = serde_json::json!({
+                "ok": false,
+                "expired": status == 404,
+                "error": msg,
+            })
+            .to_string();
+            send_http_response(stream, status_line, "application/json", resp.as_bytes()).await
+        }
+    }
+}
+
+async fn handle_request_email_auth(
+    stream: &mut TcpStream,
+    body: &[u8],
+    req_host: &str,
+    req_proto: &str,
+) -> std::io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct EmailAuthReq {
+        token: String,
+    }
+    let req: EmailAuthReq = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => {
+            return send_http_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"invalid json"}"#,
+            )
+            .await;
+        }
+    };
+
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let client = web_client_key(&peer);
+    let now = Instant::now();
+
+    let (bot_ok, client_id, saved_host, saved_proto) = {
+        let mut pending = WEB_PENDING.lock().unwrap();
+        pending.retain(|_, p| {
+            now.duration_since(p.created_at) < Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
+        });
+        let Some(p) = pending.get(&req.token) else {
+            return send_http_response(
+                stream,
+                "404 Not Found",
+                "application/json",
+                r#"{"ok":false,"expired":true,"error":"登录会话已过期，请重新输入密码"}"#
+                    .as_bytes(),
+            )
+            .await;
+        };
+        (
+            p.bot_verified,
+            p.client_id.clone(),
+            p.req_host.clone(),
+            p.req_proto.clone(),
+        )
+    };
+
+    if !bot_ok {
+        return send_http_response(
+            stream,
+            "403 Forbidden",
+            "application/json",
+            r#"{"ok":false,"error":"请先完成人机阻拦验证"}"#.as_bytes(),
+        )
+        .await;
+    }
+
+    let email_cfg = match load_email_auth_config(false) {
+        Ok(c) => c,
+        Err(err) => {
+            let resp = serde_json::json!({
+                "ok": false,
+                "error": err,
+            })
+            .to_string();
+            return send_http_response(stream, "400 Bad Request", "application/json", resp.as_bytes())
+                .await;
+        }
+    };
+
+    if let Err(rem) = try_acquire_email_cooldown(&client) {
+        let resp = serde_json::json!({
+            "ok": false,
+            "retry_after": rem,
+            "error": format!("请求过于频繁，验证最短只能一分钟一次，请 {} 秒后再试", rem),
+        })
+        .to_string();
+        return send_http_response(
+            stream,
+            "429 Too Many Requests",
+            "application/json",
+            resp.as_bytes(),
+        )
+        .await;
+    }
+
+    let mut key_raw = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut key_raw);
+    let email_key = to_hex(&key_raw);
+
+    WEB_EMAIL_KEYS
+        .lock()
+        .unwrap()
+        .insert(email_key.clone(), (req.token.clone(), now));
+
+    let effective_host = if req_host.is_empty() {
+        saved_host.as_str()
+    } else {
+        req_host
+    };
+    let effective_proto = if req_host.is_empty() {
+        saved_proto.as_str()
+    } else {
+        req_proto
+    };
+
+    let send_res = tokio::time::timeout(
+        Duration::from_secs(15),
+        send_login_auth_email(
+            &email_cfg,
+            &peer,
+            &client_id,
+            effective_host,
+            effective_proto,
+            &email_key,
+        ),
+    )
+    .await;
+
+    match send_res {
+        Ok(Ok(())) => {
+            let resp = serde_json::json!({
+                "ok": true,
+                "email_to": mask_email(&email_cfg.email),
+                "cooldown": WEB_VERIFY_COOLDOWN_SECS,
+            })
+            .to_string();
+            send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
+        }
+        Ok(Err(err)) => {
+            WEB_EMAIL_KEYS.lock().unwrap().remove(&email_key);
+            let resp = serde_json::json!({
+                "ok": false,
+                "retry_after": WEB_VERIFY_COOLDOWN_SECS,
+                "error": format!("授权邮件发送失败: {}", err),
+            })
+            .to_string();
+            send_http_response(
+                stream,
+                "500 Internal Server Error",
+                "application/json",
+                resp.as_bytes(),
+            )
+            .await
+        }
+        Err(_) => {
+            WEB_EMAIL_KEYS.lock().unwrap().remove(&email_key);
+            let resp = serde_json::json!({
+                "ok": false,
+                "retry_after": WEB_VERIFY_COOLDOWN_SECS,
+                "error": "授权邮件发送超时，请检查 SMTP 服务器和网络",
+            })
+            .to_string();
+            send_http_response(
+                stream,
+                "504 Gateway Timeout",
+                "application/json",
+                resp.as_bytes(),
+            )
+            .await
+        }
+    }
+}
+
+async fn handle_email_key_approve(stream: &mut TcpStream, path: &str) -> std::io::Result<()> {
+    let key = path.strip_prefix("/key/").unwrap_or("").trim_end_matches('/');
+    let approved = if key.len() == 32 && key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let now = Instant::now();
+        let token_opt = {
+            let mut keys = WEB_EMAIL_KEYS.lock().unwrap();
+            keys.retain(|_, (_, created)| {
+                now.duration_since(*created) < Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
+            });
+            keys.remove(key).map(|(t, _)| t)
+        };
+        if let Some(token) = token_opt {
+            let pending = {
+                let mut map = WEB_PENDING.lock().unwrap();
+                map.retain(|_, p| {
+                    now.duration_since(p.created_at) < Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
+                });
+                map.remove(&token)
+            };
+            if let Some(p) = pending {
+                if p.cm_id != 0 {
+                    WEB_LOGIN_IDS.lock().unwrap().remove(&p.cm_id);
+                }
+                let pending_trust =
+                    issue_trusted_client_secret(&p.client_id, &p.client, "邮件授权");
+                let (record_id, connect_ts) =
+                    record_access_start(&p.client_id, &p.client, "邮件授权");
+                WEB_SESSIONS.lock().unwrap().insert(
+                    token,
+                    WebSession {
+                        stream_key: p.stream_key,
+                        last_active: Instant::now(),
+                        last_input_seq: 0,
+                        pending_trust,
+                        record_id,
+                        connect_ts,
+                    },
+                );
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if approved {
+        let html = r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RustDesk Web 授权成功</title><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1117;color:#e6edf3;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}.card{max-width:420px;padding:28px;border-radius:12px;background:#161b22;border:1px solid #238636;text-align:center}h2{margin:0 0 10px;color:#3fb950}p{margin:0;color:#8b949e;line-height:1.6}</style></head><body><div class="card"><h2>授权通过</h2><p>原浏览器页面将在 1 秒内自动连接远程桌面，您可以关闭此页面。</p></div></body></html>"#;
+        send_http_response(stream, "200 OK", "text/html; charset=utf-8", html.as_bytes()).await
+    } else {
+        let html = r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RustDesk Web 授权无效</title><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1117;color:#e6edf3;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}.card{max-width:420px;padding:28px;border-radius:12px;background:#161b22;border:1px solid #f85149;text-align:center}h2{margin:0 0 10px;color:#f85149}p{margin:0;color:#8b949e;line-height:1.6}</style></head><body><div class="card"><h2>授权链接无效或已过期</h2><p>请返回 Web 登录页面重新输入密码获取新的授权链接。</p></div></body></html>"#;
+        send_http_response(
+            stream,
+            "404 Not Found",
+            "text/html; charset=utf-8",
+            html.as_bytes(),
+        )
+        .await
+    }
 }
 
 async fn handle_verify_2fa(stream: &mut TcpStream, body: &[u8]) -> std::io::Result<()> {
@@ -1214,8 +2768,10 @@ async fn handle_auth_status(stream: &mut TcpStream, query: &str) -> std::io::Res
         let now = Instant::now();
         let expired: Vec<i32> = pending
             .iter()
-            .filter(|(_, p)| now.duration_since(p.created_at) >= Duration::from_secs(120))
-            .filter(|(_, p)| p.cm_id > 0)
+            .filter(|(_, p)| {
+                now.duration_since(p.created_at) >= Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
+            })
+            .filter(|(_, p)| p.cm_id != 0)
             .map(|(_, p)| p.cm_id)
             .collect();
         for id in expired {
@@ -1228,7 +2784,12 @@ async fn handle_auth_status(stream: &mut TcpStream, query: &str) -> std::io::Res
             .to_string();
             push_cm_event(evt);
         }
-        pending.retain(|_, p| now.duration_since(p.created_at) < Duration::from_secs(120));
+        pending.retain(|_, p| {
+            now.duration_since(p.created_at) < Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
+        });
+        WEB_EMAIL_KEYS.lock().unwrap().retain(|_, (_, created)| {
+            now.duration_since(*created) < Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
+        });
         if let Some(p) = pending.get(token) {
             if !p.totp_ok {
                 "need_2fa"
@@ -1241,17 +2802,64 @@ async fn handle_auth_status(stream: &mut TcpStream, query: &str) -> std::io::Res
             "rejected"
         }
     };
-    let resp = serde_json::json!({ "status": status }).to_string();
+    let remember = if status == "approved" {
+        WEB_SESSIONS
+            .lock()
+            .unwrap()
+            .get_mut(token)
+            .and_then(|s| s.pending_trust.take())
+    } else {
+        None
+    };
+    let resp = if let Some((cid, secret)) = remember {
+        serde_json::json!({
+            "status": status,
+            "remember": {
+                "client_id": cid,
+                "trust_secret": secret,
+            },
+        })
+        .to_string()
+    } else {
+        serde_json::json!({ "status": status }).to_string()
+    };
     send_http_response(stream, "200 OK", "application/json", resp.as_bytes()).await
 }
 
-fn get_session_key(token: &str) -> Option<[u8; 32]> {
-    let mut sessions = WEB_SESSIONS.lock().unwrap();
-    if let Some(s) = sessions.get_mut(token) {
-        s.last_active = Instant::now();
-        return Some(s.stream_key);
+async fn handle_logout(stream: &mut TcpStream, query: &str) -> std::io::Result<()> {
+    let token = parse_query_param(query, "token").unwrap_or("");
+    if !token.is_empty() {
+        let removed = WEB_SESSIONS.lock().unwrap().remove(token);
+        if let Some(s) = removed {
+            record_access_end(&s.record_id, s.connect_ts);
+        }
+        WEB_PENDING.lock().unwrap().remove(token);
     }
-    None
+    send_http_response(stream, "200 OK", "application/json", br#"{"ok":true}"#).await
+}
+
+fn get_session_key(token: &str) -> Option<[u8; 32]> {
+    let now = Instant::now();
+    let mut expired_records = Vec::new();
+    let key = {
+        let mut sessions = WEB_SESSIONS.lock().unwrap();
+        sessions.retain(|_, s| {
+            let keep =
+                now.duration_since(s.last_active) < Duration::from_secs(WEB_SESSION_IDLE_TTL_SECS);
+            if !keep {
+                expired_records.push((s.record_id.clone(), s.connect_ts));
+            }
+            keep
+        });
+        sessions.get_mut(token).map(|s| {
+            s.last_active = now;
+            s.stream_key
+        })
+    };
+    for (rec_id, connect_ts) in expired_records {
+        record_access_end(&rec_id, connect_ts);
+    }
+    key
 }
 
 async fn write_http_chunk(stream: &mut TcpStream, data: &[u8]) -> std::io::Result<()> {

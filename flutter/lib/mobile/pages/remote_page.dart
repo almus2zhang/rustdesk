@@ -139,6 +139,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   DateTime _anchorDownTime = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _lastAnchorTapUpTime;
   final Rxn<Offset> _anchorSelectionMenuPos = Rxn<Offset>();
+  Timer? _anchorBackspaceHoldTimer;
+  Timer? _anchorBackspaceRepeatTimer;
+  bool _anchorBackspaceDidRepeat = false;
   int? _actionPointerId;
   Offset _actionDownPos = Offset.zero;
   DateTime _actionDownTime = DateTime.fromMillisecondsSinceEpoch(0);
@@ -439,7 +442,39 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  void _stopAnchorBackspaceRepeat() {
+    _anchorBackspaceHoldTimer?.cancel();
+    _anchorBackspaceHoldTimer = null;
+    _anchorBackspaceRepeatTimer?.cancel();
+    _anchorBackspaceRepeatTimer = null;
+    _anchorBackspaceDidRepeat = false;
+  }
+
+  void _startAnchorBackspaceRepeat() {
+    _stopAnchorBackspaceRepeat();
+    _anchorBackspaceHoldTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted ||
+          _anchorPointerId == null ||
+          _anchorSwipeAction.value != 'backspace') {
+        return;
+      }
+      _anchorBackspaceDidRepeat = true;
+      _executeAnchorSwipeAction('backspace');
+      _anchorBackspaceRepeatTimer =
+          Timer.periodic(const Duration(milliseconds: 65), (timer) {
+        if (!mounted ||
+            _anchorPointerId == null ||
+            _anchorSwipeAction.value != 'backspace') {
+          timer.cancel();
+          return;
+        }
+        _executeAnchorSwipeAction('backspace');
+      });
+    });
+  }
+
   void _resetLeftAnchorState() {
+    _stopAnchorBackspaceRepeat();
     if (_anchorSelectionMouseDown) {
       _anchorSelectionMouseDown = false;
       gFFI.inputModel.sendMouse('up', MouseButtons.left);
@@ -458,38 +493,45 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _updateAnchorSwipeAction(Offset globalPos) {
     final rect = _activeAnchorRect;
-    if (rect.isEmpty) {
-      _anchorSwipeAction.value = '';
-      return;
-    }
-    if (rect.contains(globalPos)) {
-      final dxLeft = _anchorDownPos.dx - globalPos.dx;
-      final dyAbs = (globalPos.dy - _anchorDownPos.dy).abs();
-      if ((dxLeft >= 24.0 || (globalPos.dx <= 12.0 && dxLeft >= 14.0)) &&
-          dxLeft > dyAbs) {
-        _anchorSwipeAction.value = 'backspace';
+    String nextAction = '';
+    if (!rect.isEmpty) {
+      if (rect.contains(globalPos)) {
+        final dxLeft = _anchorDownPos.dx - globalPos.dx;
+        final dyAbs = (globalPos.dy - _anchorDownPos.dy).abs();
+        if ((dxLeft >= 24.0 || (globalPos.dx <= 12.0 && dxLeft >= 14.0)) &&
+            dxLeft > dyAbs) {
+          nextAction = 'backspace';
+        }
       } else {
-        _anchorSwipeAction.value = '';
+        final dyTop = rect.top - globalPos.dy;
+        final dyBottom = globalPos.dy - rect.bottom;
+        final dxRight = globalPos.dx - rect.right;
+        final dxLeftOut = rect.left - globalPos.dx;
+        if (dyTop > 0 &&
+            dyTop >= dxRight &&
+            dyTop >= dyBottom &&
+            dyTop >= dxLeftOut) {
+          nextAction = _anchorDidSelect.value ? 'copy' : 'paste';
+        } else if (dyBottom > 0 &&
+            dyBottom >= dxRight &&
+            dyBottom >= dyTop &&
+            dyBottom >= dxLeftOut) {
+          nextAction = _anchorDidSelect.value ? 'cut' : '';
+        } else if (dxRight > 0 && dxRight >= dxLeftOut) {
+          nextAction = 'escape';
+        } else if (dxLeftOut > 0) {
+          nextAction = 'backspace';
+        }
       }
-      return;
     }
-    final dyTop = rect.top - globalPos.dy;
-    final dyBottom = globalPos.dy - rect.bottom;
-    final dxRight = globalPos.dx - rect.right;
-    final dxLeftOut = rect.left - globalPos.dx;
-    if (dyTop > 0 && dyTop >= dxRight && dyTop >= dyBottom && dyTop >= dxLeftOut) {
-      _anchorSwipeAction.value = _anchorDidSelect.value ? 'copy' : 'paste';
-    } else if (dyBottom > 0 &&
-        dyBottom >= dxRight &&
-        dyBottom >= dyTop &&
-        dyBottom >= dxLeftOut) {
-      _anchorSwipeAction.value = _anchorDidSelect.value ? 'cut' : '';
-    } else if (dxRight > 0 && dxRight >= dxLeftOut) {
-      _anchorSwipeAction.value = 'escape';
-    } else if (dxLeftOut > 0) {
-      _anchorSwipeAction.value = 'backspace';
-    } else {
-      _anchorSwipeAction.value = '';
+    final prevAction = _anchorSwipeAction.value;
+    if (prevAction != nextAction) {
+      _anchorSwipeAction.value = nextAction;
+      if (nextAction == 'backspace') {
+        _startAnchorBackspaceRepeat();
+      } else if (prevAction == 'backspace') {
+        _stopAnchorBackspaceRepeat();
+      }
     }
   }
 
@@ -2160,6 +2202,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   if (event.pointer == _anchorPointerId) {
                     final action = _anchorSwipeAction.value;
                     final didSelect = _anchorDidSelect.value;
+                    final didRepeatBackspace = _anchorBackspaceDidRepeat;
                     final tapDist = (event.position - _anchorDownPos).distance;
                     final tapDuration = DateTime.now()
                         .difference(_anchorDownTime)
@@ -2171,7 +2214,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     _resetLeftAnchorState();
                     if (action.isNotEmpty) {
                       _lastAnchorTapUpTime = null;
-                      _executeAnchorSwipeAction(action);
+                      if (!(action == 'backspace' && didRepeatBackspace)) {
+                        _executeAnchorSwipeAction(action);
+                      }
                     } else if (isPlainTap) {
                       final now = DateTime.now();
                       final prev = _lastAnchorTapUpTime;
@@ -2247,7 +2292,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       break;
                     case 'backspace':
                       icon = Icons.backspace_outlined;
-                      label = isZh ? '松开: 退格' : 'Release: Back';
+                      label = isZh ? '松开: 退格\n按住: 连删' : 'Release: Back\nHold: Repeat';
                       break;
                     default:
                       icon = Icons.select_all_rounded;
