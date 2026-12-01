@@ -2466,27 +2466,28 @@ async fn handle_request_email_auth(
     let client = web_client_key(&peer);
     let now = Instant::now();
 
-    let (bot_ok, client_id, saved_host, saved_proto) = {
+    let pending_info = {
         let mut pending = WEB_PENDING.lock().unwrap();
         pending.retain(|_, p| {
             now.duration_since(p.created_at) < Duration::from_secs(WEB_AUTH_PENDING_TTL_SECS)
         });
-        let Some(p) = pending.get(&req.token) else {
-            return send_http_response(
-                stream,
-                "404 Not Found",
-                "application/json",
-                r#"{"ok":false,"expired":true,"error":"登录会话已过期，请重新输入密码"}"#
-                    .as_bytes(),
+        pending.get(&req.token).map(|p| {
+            (
+                p.bot_verified,
+                p.client_id.clone(),
+                p.req_host.clone(),
+                p.req_proto.clone(),
             )
-            .await;
-        };
-        (
-            p.bot_verified,
-            p.client_id.clone(),
-            p.req_host.clone(),
-            p.req_proto.clone(),
+        })
+    };
+    let Some((bot_ok, client_id, saved_host, saved_proto)) = pending_info else {
+        return send_http_response(
+            stream,
+            "404 Not Found",
+            "application/json",
+            r#"{"ok":false,"expired":true,"error":"登录会话已过期，请重新输入密码"}"#.as_bytes(),
         )
+        .await;
     };
 
     if !bot_ok {
