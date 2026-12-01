@@ -442,6 +442,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _toggleRemoteMic() async {
+    final status = gFFI.chatModel.voiceCallStatus.value;
+    if (status == VoiceCallStatus.connected ||
+        status == VoiceCallStatus.waitingForResponse) {
+      await bind.sessionCloseVoiceCall(sessionId: gFFI.sessionId);
+      return;
+    }
+    if (isAndroid) {
+      if (!await AndroidPermissionManager.check(kRecordAudio)) {
+        final granted = await AndroidPermissionManager.request(kRecordAudio);
+        if (!granted) {
+          BotToast.showText(
+            text: localeName.startsWith('zh')
+                ? '需要麦克风权限才能发送语音到被控端'
+                : 'Microphone permission required',
+          );
+          return;
+        }
+      }
+    }
+    await bind.sessionRequestVoiceCall(sessionId: gFFI.sessionId);
+  }
+
   void _stopAnchorBackspaceRepeat() {
     _anchorBackspaceHoldTimer?.cancel();
     _anchorBackspaceHoldTimer = null;
@@ -1588,6 +1611,30 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           tooltip: translate('Input Method'),
           onPressed: () => gFFI.invokeMethod("show_input_method_picker", null),
         ),
+      // 4.1 Remote Microphone toggle
+      if (!isWeb)
+        Obx(() {
+          final status = gFFI.chatModel.voiceCallStatus.value;
+          final active = status == VoiceCallStatus.connected;
+          final waiting = status == VoiceCallStatus.waitingForResponse;
+          return buildBtn(
+            icon: Icon(
+              active || waiting ? Icons.mic_rounded : Icons.mic_none_rounded,
+              color: active || waiting ? Colors.white : Colors.white70,
+              size: 20,
+            ),
+            backgroundColor: active
+                ? const Color(0xFF0071FF)
+                : (waiting
+                    ? Colors.orange.withOpacity(0.85)
+                    : const Color(0x604A5568)),
+            borderRadius: BorderRadius.circular(19),
+            tooltip: active
+                ? '远程麦克风已激活（点击关闭）'
+                : (waiting ? '等待接听…（点击取消）' : '开启远程麦克风'),
+            onPressed: _toggleRemoteMic,
+          );
+        }),
       // Peer Android Actions
       if (gFFI.ffiModel.isPeerAndroid &&
           !isWebDesktop &&
@@ -3124,6 +3171,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   if (mounted) setState(() {});
                 } else if (val == 'input_method') {
                   gFFI.invokeMethod("show_input_method_picker", null);
+                } else if (val == 'mic') {
+                  await _toggleRemoteMic();
                 } else if (val == 'mouse_touch') {
                   gFFI.ffiModel.toggleTouchMode();
                   bind.mainSetLocalOption(
@@ -3250,6 +3299,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           localeName.startsWith('zh')
                               ? '输入法'
                               : 'Input Method'),
+                    ),
+                  if (!isWeb)
+                    PopupMenuItem(
+                      value: 'mic',
+                      child: _dockMenuRow(
+                        gFFI.chatModel.voiceCallStatus.value ==
+                                VoiceCallStatus.connected
+                            ? Icons.mic_rounded
+                            : Icons.mic_none_rounded,
+                        gFFI.chatModel.voiceCallStatus.value ==
+                                VoiceCallStatus.connected
+                            ? '关闭远程麦克风'
+                            : '开启远程麦克风',
+                        color: gFFI.chatModel.voiceCallStatus.value ==
+                                VoiceCallStatus.connected
+                            ? Colors.greenAccent
+                            : Colors.cyanAccent,
+                      ),
                     ),
                   PopupMenuItem(
                     value: 'mouse_touch',

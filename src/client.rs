@@ -1265,6 +1265,8 @@ pub struct AudioHandler {
     device_channel: u16,
     #[cfg(not(target_os = "linux"))]
     ready: Arc<std::sync::Mutex<bool>>,
+    #[allow(dead_code)]
+    output_device_name: Option<String>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1422,11 +1424,48 @@ impl AudioHandler {
     /// Start the audio playback.
     #[cfg(not(target_os = "linux"))]
     fn start_audio(&mut self, format0: AudioFormat) -> ResultType<()> {
-        let device = AUDIO_HOST
-            .default_output_device()
-            .with_context(|| "Failed to get default output device")?;
+        let mut selected = None;
+        if let Some(target) = self
+            .output_device_name
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(devices) = AUDIO_HOST.devices() {
+                let mut fallback_match = None;
+                for d in devices {
+                    if d.default_output_config().is_err() {
+                        continue;
+                    }
+                    if let Ok(name) = d.name() {
+                        if name == target {
+                            selected = Some(d);
+                            break;
+                        }
+                        if fallback_match.is_none() && name.contains(target) {
+                            fallback_match = Some(d);
+                        }
+                    }
+                }
+                if selected.is_none() {
+                    selected = fallback_match;
+                }
+            }
+            if selected.is_none() {
+                log::warn!(
+                    "Configured output device '{}' not found, falling back to default",
+                    target
+                );
+            }
+        }
+        let device = match selected {
+            Some(d) => d,
+            None => AUDIO_HOST
+                .default_output_device()
+                .with_context(|| "Failed to get default output device")?,
+        };
         log::info!(
-            "Using default output device: \"{}\"",
+            "Using output device: \"{}\"",
             device.name().unwrap_or("".to_owned())
         );
         let config = device.default_output_config().map_err(|e| anyhow!(e))?;
@@ -3195,9 +3234,17 @@ pub fn start_video_thread<F, T>(
 /// Start an audio thread
 /// Return a audio [`MediaSender`]
 pub fn start_audio_thread() -> MediaSender {
+    start_audio_thread_with_device(None)
+}
+
+/// Start an audio thread targeting an optional specific output device name.
+pub fn start_audio_thread_with_device(output_device: Option<String>) -> MediaSender {
     let (audio_sender, audio_receiver) = mpsc::channel::<MediaData>();
     std::thread::spawn(move || {
-        let mut audio_handler = AudioHandler::default();
+        let mut audio_handler = AudioHandler {
+            output_device_name: output_device.filter(|s| !s.trim().is_empty()),
+            ..Default::default()
+        };
         loop {
             if let Ok(data) = audio_receiver.recv() {
                 match data {

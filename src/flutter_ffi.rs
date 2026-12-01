@@ -2989,6 +2989,12 @@ pub fn main_get_common(key: String) -> String {
         }
         #[cfg(not(windows))]
         return "[]".to_owned();
+    } else if key == "audio-output-devices" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return serde_json::to_string(&ui_interface::get_sound_outputs())
+            .unwrap_or_else(|_| "[]".to_owned());
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "[]".to_owned();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();
     } else if key == "local-permanent-password-set" {

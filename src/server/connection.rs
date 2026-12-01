@@ -20,7 +20,8 @@ use crate::platform::WallPaperRemover;
 use crate::portable_service::client as portable_client;
 use crate::{
     client::{
-        new_voice_call_request, new_voice_call_response, start_audio_thread, MediaData, MediaSender,
+        new_voice_call_request, new_voice_call_response, start_audio_thread_with_device,
+        MediaData, MediaSender,
     },
     display_service, ipc, privacy_mode, video_service, VERSION,
 };
@@ -3539,7 +3540,13 @@ impl Connection {
                         if !self.disable_audio {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
-                            self.audio_sender = Some(start_audio_thread());
+                            let out_dev = Config::get_option("voice-call-output-device");
+                            let out_opt = if out_dev.trim().is_empty() {
+                                None
+                            } else {
+                                Some(out_dev)
+                            };
+                            self.audio_sender = Some(start_audio_thread_with_device(out_opt));
                             self.audio_sender
                                 .as_ref()
                                 .map(|a| allow_err!(a.send(MediaData::AudioFormat(format))));
@@ -3649,8 +3656,14 @@ impl Connection {
                             NonZeroI64::new(request.req_timestamp)
                                 .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
                         );
-                        // Notify the connection manager.
-                        self.send_to_cm(Data::VoiceCallIncoming);
+                        if Config::get_option("auto-accept-voice-call") == "Y"
+                            && self.audio_enabled()
+                        {
+                            self.handle_voice_call(true).await;
+                        } else {
+                            // Notify the connection manager.
+                            self.send_to_cm(Data::VoiceCallIncoming);
+                        }
                     } else {
                         self.close_voice_call().await;
                     }
@@ -4913,10 +4926,18 @@ impl Connection {
         if let Some(ts) = self.voice_call_request_timestamp.take() {
             let msg = new_voice_call_response(ts.get(), accepted);
             if accepted {
-                crate::audio_service::set_voice_call_input_device(
-                    crate::get_default_sound_input(),
-                    false,
-                );
+                // If a virtual cable / custom output device is configured for voice call
+                // injection, keep the server audio input untouched so CABLE Output is not
+                // captured and echoed back to the client.
+                if Config::get_option("voice-call-output-device")
+                    .trim()
+                    .is_empty()
+                {
+                    crate::audio_service::set_voice_call_input_device(
+                        crate::get_default_sound_input(),
+                        false,
+                    );
+                }
                 self.send_to_cm(Data::StartVoiceCall);
             } else {
                 self.send_to_cm(Data::CloseVoiceCall("".to_owned()));

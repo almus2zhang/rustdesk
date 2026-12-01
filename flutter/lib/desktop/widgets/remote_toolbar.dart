@@ -402,6 +402,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     }
     toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
     if (!isWeb) {
+      toolbarItems.add(_MicButton(ffi: widget.ffi));
       toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
@@ -2136,6 +2137,43 @@ class _ChatMenuState extends State<_ChatMenu> {
       onPressed: () =>
           bind.sessionRequestVoiceCall(sessionId: widget.ffi.sessionId),
     );
+  }
+}
+
+class _MicButton extends StatelessWidget {
+  final FFI ffi;
+  const _MicButton({Key? key, required this.ffi}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final status = ffi.chatModel.voiceCallStatus.value;
+      final isWaiting = status == VoiceCallStatus.waitingForResponse;
+      final isConnected = status == VoiceCallStatus.connected;
+      final Color? color = isConnected
+          ? _ToolbarTheme.blueColor
+          : (isWaiting ? Colors.orange : null);
+      final String tooltip = isConnected
+          ? '远程麦克风已激活（点击关闭）'
+          : (isWaiting ? '等待被控端接听…（点击取消）' : '开启远程麦克风（发送本机麦克风到被控端）');
+      return _IconMenuButton(
+        icon: Icon(
+          isConnected || isWaiting ? Icons.mic_rounded : Icons.mic_none_rounded,
+          size: 18,
+          color: color != null ? Colors.white : null,
+        ),
+        tooltip: tooltip,
+        color: color,
+        hoverColor: isConnected ? _ToolbarTheme.hoverBlueColor : null,
+        onPressed: () {
+          if (isConnected || isWaiting) {
+            bind.sessionCloseVoiceCall(sessionId: ffi.sessionId);
+          } else {
+            bind.sessionRequestVoiceCall(sessionId: ffi.sessionId);
+          }
+        },
+      );
+    });
   }
 }
 

@@ -844,7 +844,75 @@ class _GeneralState extends State<_General> {
           setState(() {});
         },
       ).marginOnly(left: _kContentHMargin);
-      return _Card(title: 'Audio Input Device', children: [child]);
+      return Column(
+        children: [
+          _Card(title: 'Audio Input Device', children: [child]),
+          if (!isWeb)
+            _Card(
+              title: '远程麦克风 / 虚拟声卡',
+              children: [
+                _OptionCheckBox(
+                  context,
+                  '自动接听控制端麦克风（免确认直接接收语音输入）',
+                  'auto-accept-voice-call',
+                ),
+                futureBuilder(
+                  future: () async {
+                    final raw = await bind.mainGetCommon(
+                        key: 'audio-output-devices');
+                    try {
+                      return (jsonDecode(raw) as List<dynamic>)
+                          .map((e) => e.toString())
+                          .toList();
+                    } catch (_) {
+                      return <String>[];
+                    }
+                  }(),
+                  hasData: (data) {
+                    final outDevices = data as List<String>;
+                    final curOut = bind
+                        .mainGetOptionSync(key: 'voice-call-output-device');
+                    final keys = <String>['', ...outDevices];
+                    final values = <String>[
+                      '系统默认播放设备',
+                      ...outDevices,
+                    ];
+                    if (curOut.isNotEmpty && !keys.contains(curOut)) {
+                      keys.add(curOut);
+                      values.add(curOut);
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(
+                              left: _kContentHMargin, top: 4, bottom: 4),
+                          child: Text(
+                            '语音输入目标设备（选 CABLE Input 可直接转到虚拟麦克风）',
+                            style:
+                                TextStyle(fontSize: 12, color: Colors.grey),
+                          ),
+                        ),
+                        ComboBox(
+                          keys: keys,
+                          values: values,
+                          initialKey: curOut,
+                          onChanged: (val) async {
+                            await bind.mainSetOption(
+                              key: 'voice-call-output-device',
+                              value: val,
+                            );
+                            setState(() {});
+                          },
+                        ).marginOnly(left: _kContentHMargin),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
+        ],
+      );
     }
 
     return AudioInput(builder: builder, isCm: false, isVoiceCall: false);
