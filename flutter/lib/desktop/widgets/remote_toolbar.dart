@@ -2152,10 +2152,10 @@ class _MicButton extends StatelessWidget {
       final isConnected = status == VoiceCallStatus.connected;
       final Color color = isConnected
           ? _ToolbarTheme.blueColor
-          : (isWaiting ? Colors.orange : _ToolbarTheme.buttonColor);
+          : (isWaiting ? Colors.orange : _ToolbarTheme.inactiveColor);
       final Color hoverColor = isConnected
           ? _ToolbarTheme.hoverBlueColor
-          : (isWaiting ? Colors.deepOrange : _ToolbarTheme.hoverButtonColor);
+          : (isWaiting ? Colors.deepOrange : _ToolbarTheme.hoverInactiveColor);
       final String tooltip = isConnected
           ? '远程麦克风已激活（点击关闭）'
           : (isWaiting ? '等待被控端接听…（点击取消）' : '开启远程麦克风（发送本机麦克风到被控端）');
