@@ -3656,7 +3656,7 @@ impl Connection {
                             NonZeroI64::new(request.req_timestamp)
                                 .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
                         );
-                        if Config::get_option("auto-accept-voice-call") == "Y"
+                        if Config::get_option("auto-accept-voice-call") != "N"
                             && self.audio_enabled()
                         {
                             self.handle_voice_call(true).await;

@@ -149,7 +149,7 @@ mod pa_impl {
                 };
                 send_f32(data, &mut encoder, &sp);
             } else {
-                hbb_common::sleep(0.1).await;
+                hbb_common::sleep(0.02).await;
             }
         }
         Ok(())
