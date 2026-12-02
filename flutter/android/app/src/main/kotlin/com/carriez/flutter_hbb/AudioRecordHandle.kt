@@ -79,15 +79,19 @@ class AudioRecordHandle(private var context: Context, private var isVideoStart: 
             return
         }
         // read f32 to byte , length * 4
-        minBufferSize = 2 * 4 * AudioRecord.getMinBufferSize(
+        val rawMin = AudioRecord.getMinBufferSize(
             AUDIO_SAMPLE_RATE,
             AUDIO_CHANNEL_MASK,
             AUDIO_ENCODING
         )
-        if (minBufferSize == 0) {
+        if (rawMin <= 0) {
             Log.d(logTag, "get min buffer size fail!")
             return
         }
+        // Align to 960 f32 samples (3840 bytes) so Rust Opus BATCH_SIZE never drops frames.
+        val unitBytes = 960 * 4
+        val targetBytes = 2 * 4 * rawMin
+        minBufferSize = ((targetBytes + unitBytes - 1) / unitBytes) * unitBytes
         audioReader = AudioReader(minBufferSize, 4)
         Log.d(logTag, "init audioData len:$minBufferSize")
     }

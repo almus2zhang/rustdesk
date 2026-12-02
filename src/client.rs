@@ -1499,11 +1499,17 @@ impl AudioHandler {
                 channels: format0.channels as _,
                 ..config.clone()
             };
-            if let Err(_) = build_output_stream(no_rechannel_config) {
-                build_output_stream(config)?;
+            if build_output_stream(no_rechannel_config).is_err()
+                && build_output_stream(config.clone()).is_err()
+            {
+                let mut default_cfg = config;
+                default_cfg.buffer_size = cpal::BufferSize::Default;
+                build_output_stream(default_cfg)?;
             }
-        } else {
-            build_output_stream(config)?;
+        } else if build_output_stream(config.clone()).is_err() {
+            let mut default_cfg = config;
+            default_cfg.buffer_size = cpal::BufferSize::Default;
+            build_output_stream(default_cfg)?;
         }
 
         Ok(())

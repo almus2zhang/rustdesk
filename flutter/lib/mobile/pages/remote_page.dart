@@ -1604,13 +1604,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 if (mounted) setState(() {});
               },
             )),
-      // 4. Input Method Picker (Android)
-      if (isAndroid && !isWebDesktop && !ffiModel.viewOnly && ffiModel.keyboard)
-        buildBtn(
-          icon: const Icon(Icons.language, color: Colors.white, size: 20),
-          tooltip: translate('Input Method'),
-          onPressed: () => gFFI.invokeMethod("show_input_method_picker", null),
-        ),
       // 4.1 Remote Microphone toggle
       if (!isWeb)
         Obx(() {
@@ -1646,85 +1639,42 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           onPressed: () =>
               gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI),
         ),
-      // 5. Mouse Mode button (selected: blue, unselected: grey)
+      // 5. Mouse / Touch Mode unified single-tap toggle
       if (!isWebDesktop && !ffiModel.viewOnly && ffiModel.keyboard)
         buildBtn(
           icon: Icon(
-            Icons.mouse,
-            color: !ffiModel.touchMode ? Colors.white : Colors.white70,
+            ffiModel.touchMode ? Icons.touch_app : Icons.mouse,
+            color: Colors.white,
             size: 20,
           ),
-          backgroundColor: !ffiModel.touchMode
-              ? const Color(0xFF0071FF)
-              : const Color(0x604A5568),
-          borderRadius: BorderRadius.circular(19),
-          tooltip: !ffiModel.touchMode
-              ? (localeName.startsWith('zh')
-                  ? '鼠标模式 (点击打开菜单，长按开关左侧手势区)'
-                  : 'Mouse Mode (Tap for menu, long press to toggle left zone)')
-              : (localeName.startsWith('zh')
-                  ? '鼠标模式 (点击切换)'
-                  : 'Mouse Mode (Tap to select)'),
-          onPressed: () {
-            if (ffiModel.touchMode) {
-              ffiModel.toggleTouchMode();
-              bind.mainSetLocalOption(key: kOptionTouchMode, value: 'N');
-              BotToast.showText(
-                text: localeName.startsWith('zh')
-                    ? '已切换到鼠标模式'
-                    : 'Switched to Mouse Mode',
-              );
-              if (mounted) setState(() {});
-            } else {
-              setState(() => _showGestureHelp = !_showGestureHelp);
-            }
-          },
-          onLongPress: () {
-            ffiModel.toggleLeftAnchorZone();
-            BotToast.showText(
-              text: ffiModel.leftAnchorZone.value
-                  ? (localeName.startsWith('zh')
-                      ? '左侧手势区: 已开启'
-                      : 'Left Gesture Zone: Enabled')
-                  : (localeName.startsWith('zh')
-                      ? '左侧手势区: 已关闭'
-                      : 'Left Gesture Zone: Disabled'),
-            );
-            if (mounted) setState(() {});
-          },
-        ),
-      // 6. Touch Mode button (selected: blue, unselected: grey)
-      if (!isWebDesktop && !ffiModel.viewOnly && ffiModel.keyboard)
-        buildBtn(
-          icon: Icon(
-            Icons.touch_app,
-            color: ffiModel.touchMode ? Colors.white : Colors.white70,
-            size: 20,
-          ),
-          backgroundColor: ffiModel.touchMode
-              ? const Color(0xFF0071FF) // 选中底色为蓝色
-              : const Color(0x604A5568), // 未选中底色为灰色
+          backgroundColor: const Color(0xFF0071FF),
           borderRadius: BorderRadius.circular(19),
           tooltip: ffiModel.touchMode
               ? (localeName.startsWith('zh')
-                  ? '触屏模式 (已选中，点击打开说明与设置)'
-                  : 'Touch Mode (Selected, tap for menu)')
+                  ? '触屏模式 (单击切换鼠标，长按打开手势说明)'
+                  : 'Touch Mode (Tap to switch Mouse, long press for help)')
               : (localeName.startsWith('zh')
-                  ? '触屏模式 (点击切换)'
-                  : 'Touch Mode (Tap to select)'),
+                  ? '鼠标模式 (单击切换触屏，长按打开手势说明)'
+                  : 'Mouse Mode (Tap to switch Touch, long press for help)'),
           onPressed: () {
-            if (!ffiModel.touchMode) {
-              ffiModel.toggleTouchMode();
-              bind.mainSetLocalOption(key: kOptionTouchMode, value: 'Y');
-              BotToast.showText(
-                text: localeName.startsWith('zh')
-                    ? '已切换至触屏模式'
-                    : 'Switched to Touch Mode',
-              );
-              if (mounted) setState(() {});
-            } else {
-              setState(() => _showGestureHelp = !_showGestureHelp);
-            }
+            ffiModel.toggleTouchMode();
+            bind.mainSetLocalOption(
+              key: kOptionTouchMode,
+              value: ffiModel.touchMode ? 'Y' : 'N',
+            );
+            BotToast.showText(
+              text: ffiModel.touchMode
+                  ? (localeName.startsWith('zh')
+                      ? '已切换至触屏模式'
+                      : 'Switched to Touch Mode')
+                  : (localeName.startsWith('zh')
+                      ? '已切换到鼠标模式'
+                      : 'Switched to Mouse Mode'),
+            );
+            if (mounted) setState(() {});
+          },
+          onLongPress: () {
+            setState(() => _showGestureHelp = !_showGestureHelp);
           },
         ),
       // 5.0 Mobile Mode quick app switcher
@@ -4328,6 +4278,36 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final y = size.height;
     final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
+    final quickMenus = <TTextMenu>[
+      if (isAndroid && !isWebDesktop && !gFFI.ffiModel.viewOnly && gFFI.ffiModel.keyboard)
+        TTextMenu(
+          child: Text(translate('Input Method')),
+          trailingIcon: Transform.scale(
+            scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
+            child: IgnorePointer(
+              child: IconButton(
+                onPressed: null,
+                icon: Icon(Icons.language, color: MyTheme.accent),
+              ),
+            ),
+          ),
+          onPressed: () => gFFI.invokeMethod("show_input_method_picker", null),
+        ),
+      if (!isWebDesktop && !gFFI.ffiModel.viewOnly && gFFI.ffiModel.keyboard)
+        TTextMenu(
+          child: Text(localeName.startsWith('zh') ? '鼠标/触屏模式设置' : 'Mouse/Touch Settings'),
+          trailingIcon: Transform.scale(
+            scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
+            child: IgnorePointer(
+              child: IconButton(
+                onPressed: null,
+                icon: Icon(Icons.tune, color: MyTheme.accent),
+              ),
+            ),
+          ),
+          onPressed: () => setState(() => _showGestureHelp = !_showGestureHelp),
+        ),
+    ];
     final chatMenus = !isWeb
         ? [
             TTextMenu(
@@ -4349,6 +4329,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         : <TTextMenu>[];
 
     final allMenus = [
+      ...quickMenus,
       ...mobileActionMenus,
       ...chatMenus,
       ...menus,
@@ -4356,6 +4337,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     final List<PopupMenuEntry<int>> more = [];
     int idx = 0;
+    if (quickMenus.isNotEmpty) {
+      for (final m in quickMenus) {
+        more.add(PopupMenuItem<int>(child: m.getChild(), value: idx++));
+      }
+      more.add(const PopupMenuDivider());
+    }
     if (mobileActionMenus.isNotEmpty) {
       for (final m in mobileActionMenus) {
         more.add(PopupMenuItem<int>(child: m.getChild(), value: idx++));

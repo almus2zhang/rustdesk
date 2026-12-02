@@ -499,30 +499,33 @@ fn send_f32(data: &[f32], encoder: &mut Encoder, sp: &GenericService) {
     #[cfg(target_os = "android")]
     {
         // the permitted opus data size are 120, 240, 480, 960, 1920, and 2880
-        // if data size is bigger than BATCH_SIZE, AND is an integer multiple of BATCH_SIZE
-        // then upload in batches
+        // Buffer and chunk into 960-sample batches so arbitrary Android HAL buffer sizes never drop audio.
         const BATCH_SIZE: usize = 960;
-        let input_size = data.len();
-        if input_size > BATCH_SIZE && input_size % BATCH_SIZE == 0 {
-            let n = input_size / BATCH_SIZE;
-            for i in 0..n {
-                match encoder
-                    .encode_vec_float(&data[i * BATCH_SIZE..(i + 1) * BATCH_SIZE], BATCH_SIZE)
-                {
-                    Ok(data) => {
-                        let mut msg_out = Message::new();
-                        msg_out.set_audio_frame(AudioFrame {
-                            data: data.into(),
-                            ..Default::default()
-                        });
-                        sp.send(msg_out);
-                    }
-                    Err(_) => {}
-                }
+        static ANDROID_AUDIO_REMAINDER: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+        let mut combined = {
+            let mut rem = ANDROID_AUDIO_REMAINDER.lock().unwrap();
+            if rem.is_empty() {
+                data.to_vec()
+            } else {
+                let mut v = std::mem::take(&mut *rem);
+                v.extend_from_slice(data);
+                v
             }
-        } else {
-            log::debug!("invalid audio data size:{} ", input_size);
-            return;
+        };
+        let chunks_len = (combined.len() / BATCH_SIZE) * BATCH_SIZE;
+        for chunk in combined[..chunks_len].chunks_exact(BATCH_SIZE) {
+            if let Ok(encoded) = encoder.encode_vec_float(chunk, BATCH_SIZE) {
+                let mut msg_out = Message::new();
+                msg_out.set_audio_frame(AudioFrame {
+                    data: encoded.into(),
+                    ..Default::default()
+                });
+                sp.send(msg_out);
+            }
+        }
+        if chunks_len < combined.len() {
+            let mut rem = ANDROID_AUDIO_REMAINDER.lock().unwrap();
+            *rem = combined.split_off(chunks_len);
         }
     }
 
