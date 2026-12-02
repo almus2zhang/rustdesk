@@ -3076,6 +3076,27 @@ pub fn main_set_common(_key: String, _value: String) {
         })
         .join();
         return;
+    } else if _key == "kick-web-client" {
+        let _ = std::thread::spawn(move || {
+            let target = _value.trim().to_owned();
+            if target.is_empty() {
+                return;
+            }
+            let opts = crate::ipc::get_options();
+            let cur_kicks = opts.get("web-kick-records").cloned().unwrap_or_default();
+            let next_kicks = if cur_kicks.trim().is_empty() || target == "ALL" {
+                target.clone()
+            } else {
+                format!("{},{}", cur_kicks.trim(), target)
+            };
+            crate::ipc::set_option("web-kick-records", &next_kicks);
+            let raw_hist = opts.get("web-access-history").cloned().unwrap_or_default();
+            let updated_hist =
+                crate::server::web_server::mark_access_records_disconnected(&raw_hist, &target);
+            crate::ipc::set_option("web-access-history", &updated_hist);
+        })
+        .join();
+        return;
     }
     #[cfg(target_os = "windows")]
     if _key == "install-vdd" {

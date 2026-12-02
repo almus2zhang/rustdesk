@@ -744,6 +744,10 @@ async function startStream() {
   let bytesInSec = 0, framesInSec = 0, lastStatTime = performance.now();
   try {
     const res = await fetch(url, { signal: streamAbort.signal });
+    if (res.status === 401) {
+      handleKickedOut();
+      return;
+    }
     if (!res.ok) throw new Error('视频流连接失败: ' + res.status);
     const reader = res.body.getReader();
     let buf = new Uint8Array(0);
@@ -812,11 +816,36 @@ async function startStream() {
         bytesInSec = 0; framesInSec = 0; lastStatTime = now;
       }
     }
+    if (!streamAbort.signal.aborted && sessionToken) {
+      try {
+        const stRes = await fetch('/api/auth_status?token=' + encodeURIComponent(sessionToken));
+        const stData = await stRes.json();
+        if (!stData || stData.status !== 'approved') {
+          handleKickedOut();
+          return;
+        }
+      } catch (_) {}
+    }
   } catch (e) {
     if (e.name !== 'AbortError') {
       statEl.textContent = '已断开: ' + (e.message || e);
     }
   }
+}
+
+function handleKickedOut() {
+  if (streamAbort) streamAbort.abort();
+  if (audioAbort) audioAbort.abort();
+  if (inputAbort) inputAbort.abort();
+  inputWriter = null;
+  showLocalCursor(false);
+  if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+  sessionToken = '';
+  streamKey = null;
+  viewerWrap.style.display = 'none';
+  resetToLoginForm(false);
+  loginErr.textContent = '当前连接已被管理员踢出下线';
+  loginWrap.style.display = 'flex';
 }
 
 document.getElementById('sel-fps').onchange = startStream;

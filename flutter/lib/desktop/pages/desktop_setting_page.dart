@@ -2417,6 +2417,28 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                                                 style: const TextStyle(
                                                     fontSize: 11.5),
                                               ),
+                                              trailing: active
+                                                  ? TextButton(
+                                                      onPressed: () async {
+                                                        final rid =
+                                                            '${r['id'] ?? ''}';
+                                                        if (rid.isEmpty) return;
+                                                        await bind.mainSetCommon(
+                                                          key: 'kick-web-client',
+                                                          value: rid,
+                                                        );
+                                                        if (ctx.mounted) {
+                                                          await reload(setDlgState);
+                                                        }
+                                                      },
+                                                      style: TextButton.styleFrom(
+                                                        foregroundColor: Colors.red,
+                                                        padding: const EdgeInsets.symmetric(
+                                                            horizontal: 8),
+                                                      ),
+                                                      child: const Text('踢除'),
+                                                    )
+                                                  : null,
                                             );
                                           },
                                         ),
@@ -2426,6 +2448,18 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                                 onPressed: () => reload(setDlgState),
                                 child: const Text('刷新'),
                               ),
+                              if (records.any((r) => r['active'] == true))
+                                TextButton(
+                                  onPressed: () async {
+                                    await bind.mainSetCommon(
+                                        key: 'kick-web-client', value: 'ALL');
+                                    if (ctx.mounted) {
+                                      await reload(setDlgState);
+                                    }
+                                  },
+                                  child: const Text('踢除全部在线',
+                                      style: TextStyle(color: Colors.red)),
+                                ),
                               if (records.isNotEmpty)
                                 TextButton(
                                   onPressed: () async {

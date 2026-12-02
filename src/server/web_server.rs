@@ -56,6 +56,7 @@ const WEB_EMAIL_KEY_BASE_URL_OPTION: &str = "web-email-key-base-url";
 const WEB_REMEMBER_AUTH_OPTION: &str = "web-remember-auth";
 const WEB_TRUSTED_CLIENTS_OPTION: &str = "web-trusted-clients";
 const WEB_ACCESS_HISTORY_OPTION: &str = "web-access-history";
+const WEB_KICK_RECORDS_OPTION: &str = "web-kick-records";
 const DEFAULT_WEB_EMAIL: &str = "9705333@qq.com";
 const WEB_AUTH_PENDING_TTL_SECS: u64 = 300;
 const WEB_VERIFY_COOLDOWN_SECS: u64 = 60;
@@ -336,6 +337,13 @@ fn is_web_view_only() -> bool {
 pub fn start_web_avi_server(server: crate::server::ServerPtr) {
     STARTED.call_once(|| {
         close_stale_active_history();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                interval.tick().await;
+                process_pending_kicks();
+            }
+        });
         tokio::spawn(async move {
             loop {
                 let port = current_web_avi_port();
@@ -1578,6 +1586,73 @@ pub fn format_access_history_public(raw: &str) -> String {
         }
     }
     serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_owned())
+}
+
+pub fn mark_access_records_disconnected(raw: &str, target: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let target = target.trim();
+    if target.is_empty() {
+        return raw.to_owned();
+    }
+    let mut list = serde_json::from_str::<Vec<WebAccessRecord>>(raw).unwrap_or_default();
+    let now_ts = unix_ts_now();
+    let mut changed = false;
+    for item in &mut list {
+        if item.active && (target == "ALL" || item.id == target) {
+            item.active = false;
+            item.disconnect_ts = now_ts;
+            if item.connect_ts > 0 {
+                item.duration_secs = (now_ts - item.connect_ts).max(0) as u64;
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        serde_json::to_string(&list).unwrap_or_else(|_| raw.to_owned())
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn process_pending_kicks() {
+    let raw = Config::get_option(WEB_KICK_RECORDS_OPTION);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    Config::set_option(WEB_KICK_RECORDS_OPTION.to_owned(), String::new());
+    let targets: Vec<&str> = trimmed
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let kick_all = targets.iter().any(|&t| t == "ALL");
+    let mut kicked = Vec::new();
+    {
+        let mut sessions = WEB_SESSIONS.lock().unwrap();
+        sessions.retain(|_, s| {
+            let should_kick = kick_all || targets.iter().any(|&t| t == s.record_id);
+            if should_kick {
+                kicked.push((s.record_id.clone(), s.connect_ts));
+                false
+            } else {
+                true
+            }
+        });
+    }
+    for (rec_id, connect_ts) in kicked {
+        record_access_end(&rec_id, connect_ts);
+    }
+}
+
+fn is_session_still_valid(token: &str) -> bool {
+    process_pending_kicks();
+    WEB_SESSIONS.lock().unwrap().contains_key(token)
 }
 
 fn resolve_email_auth_base_url() -> String {
@@ -2840,6 +2915,7 @@ async fn handle_logout(stream: &mut TcpStream, query: &str) -> std::io::Result<(
 }
 
 fn get_session_key(token: &str) -> Option<[u8; 32]> {
+    process_pending_kicks();
     let now = Instant::now();
     let mut expired_records = Vec::new();
     let key = {
@@ -2955,11 +3031,17 @@ async fn handle_live_avi_params(
         capture_loop(fps, quality, scale, show_cursor, stream_key, tx, stop_clone);
     });
 
+    let mut kick_check = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             pkt = rx.recv() => {
                 let Some(pkt) = pkt else { break };
                 if stream.write_all(&pkt).await.is_err() {
+                    break;
+                }
+            }
+            _ = kick_check.tick() => {
+                if !is_session_still_valid(token) {
                     break;
                 }
             }
@@ -3101,11 +3183,17 @@ async fn handle_live_audio(
         }
     });
 
+    let mut kick_check = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             pkt = rx.recv() => {
                 let Some(pkt) = pkt else { break };
                 if stream.write_all(&pkt).await.is_err() {
+                    break;
+                }
+            }
+            _ = kick_check.tick() => {
+                if !is_session_still_valid(token) {
                     break;
                 }
             }
