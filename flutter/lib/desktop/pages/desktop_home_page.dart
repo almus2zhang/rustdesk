@@ -53,6 +53,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   final RxBool _editHover = false.obs;
   final RxBool _block = false.obs;
+  final RxBool _blockLeftTop = false.obs;
+  final RxBool _blockLeftBottom = false.obs;
 
   final GlobalKey _childKey = GlobalKey();
 
@@ -60,15 +62,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget build(BuildContext context) {
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
-    return _buildBlock(
-        child: Row(
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         buildLeftPane(context),
         if (!isIncomingOnly) const VerticalDivider(width: 1),
-        if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
+        if (!isIncomingOnly)
+          Expanded(child: _buildBlock(child: buildRightPane(context))),
       ],
-    ));
+    );
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -79,7 +81,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget buildLeftPane(BuildContext context) {
     final isIncomingOnly = bind.isIncomingOnly();
     final isOutgoingOnly = bind.isOutgoingOnly();
-    final children = <Widget>[
+    final topChildren = <Widget>[
       if (!isOutgoingOnly) buildPresetPasswordWarning(),
       if (bind.isCustomClient())
         Align(
@@ -94,7 +96,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
       if (isWindows && !isOutgoingOnly) buildUsbDisplayBoard(context),
-      if (isWindows && !isOutgoingOnly) buildWebControlBoard(context),
+    ];
+    final bottomChildren = <Widget>[
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -116,7 +119,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       buildPluginEntry(),
     ];
     if (isIncomingOnly) {
-      children.addAll([
+      bottomChildren.addAll([
         Divider(),
         OnlineStatusWidget(
           onSvcStatusChanged: () {
@@ -129,6 +132,21 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         ).marginOnly(bottom: 6, right: 6)
       ]);
     }
+    final children = <Widget>[
+      buildRemoteBlock(
+        block: _blockLeftTop,
+        mask: true,
+        use: canBeBlocked,
+        child: Column(children: topChildren),
+      ),
+      if (isWindows && !isOutgoingOnly) buildWebControlBoard(context),
+      buildRemoteBlock(
+        block: _blockLeftBottom,
+        mask: true,
+        use: canBeBlocked,
+        child: Column(children: bottomChildren),
+      ),
+    ];
     final textColor = Theme.of(context).textTheme.titleLarge?.color;
     return ChangeNotifierProvider.value(
       value: gFFI.serverModel,
