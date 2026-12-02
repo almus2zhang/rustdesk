@@ -5702,85 +5702,6 @@ void showOptions(
     ];
     final rH264 = findRadio(codecRadios, 'h264');
     final rH265 = findRadio(codecRadios, 'h265');
-    final isCodecCompatible = (rH264 != null && rH264.onChanged != null) ||
-        (rH265 != null && rH265.onChanged != null);
-
-    final directSurfaceButtons = isAndroid
-        ? [
-            buildSectionTitle(localeName.startsWith('zh')
-                ? '极速硬件直通模式 (Direct Surface)'
-                : 'Direct Surface Mode (Zero Latency)'),
-            Obx(() {
-              final isDirect = gFFI.ffiModel.isDirectSurface.value;
-              final isCompatible = isCodecCompatible;
-              return Row(
-                children: [
-                  Expanded(
-                    child: buildSegmentButton(
-                      text: isDirect
-                          ? (localeName.startsWith('zh')
-                              ? '⚡ 直通运行中 (点击退出)'
-                              : '⚡ Active (Tap to Exit)')
-                          : (isCompatible
-                              ? (localeName.startsWith('zh')
-                                  ? '⚡ 开启极速直通 (<2ms 最低延时)'
-                                  : '⚡ Enable Direct Surface (<2ms)')
-                              : (localeName.startsWith('zh')
-                                  ? '⚡ 极速直通 (当前连接不支持H264/H265)'
-                                  : '⚡ Direct Surface (Requires H264/H265)')),
-                      selected: isDirect,
-                      enabled: isCompatible || isDirect,
-                      onTap: () async {
-                        if (!isCompatible && !isDirect) {
-                          BotToast.showText(
-                            text: localeName.startsWith('zh')
-                                ? '当前连接两端不支持H264/H265编码，无法开启极速直通模式'
-                                : 'Direct Surface requires H264/H265 support',
-                          );
-                          return;
-                        }
-                        if (!isDirect) {
-                          if (codec.value != 'h264' && codec.value != 'h265') {
-                            final targetCodec =
-                                (rH264 != null && rH264.onChanged != null)
-                                    ? 'h264'
-                                    : 'h265';
-                            final r = findRadio(codecRadios, targetCodec);
-                            r?.onChanged?.call(targetCodec);
-                            codec.value = targetCodec;
-                          }
-                          final display = gFFI.ffiModel.pi
-                              .tryGetDisplayIfNotAllDisplay(
-                                  display: gFFI.ffiModel.pi.currentDisplay);
-                          final w = display?.width ?? 1920;
-                          final h = display?.height ?? 1080;
-                          await gFFI.invokeMethod("start_direct_surface",
-                              {"width": w, "height": h});
-                          gFFI.ffiModel.isDirectSurface.value = true;
-                          close();
-                          BotToast.showText(
-                            text: localeName.startsWith('zh')
-                                ? '已开启极速硬件直通模式！点击右上角悬浮按钮可退出'
-                                : 'Direct Surface Mode enabled! Tap top-right button to exit',
-                          );
-                        } else {
-                          await gFFI.invokeMethod("stop_direct_surface");
-                          gFFI.ffiModel.isDirectSurface.value = false;
-                          BotToast.showText(
-                            text: localeName.startsWith('zh')
-                                ? '已退出极速硬件直通模式'
-                                : 'Direct Surface Mode disabled',
-                          );
-                        }
-                      },
-                    ),
-                  ),
-                ],
-              );
-            }),
-          ]
-        : <Widget>[];
-
     final colorModeButtons = [
       buildSectionTitle(
           localeName.startsWith('zh') ? '色彩与延时模式' : 'Display Mode & Latency'),
@@ -6009,93 +5930,6 @@ void showOptions(
           )),
     ];
 
-    final savedScale =
-        bind.mainGetPeerOptionSync(id: id, key: 'custom-vdd-scale');
-    final currentScale = (savedScale.isNotEmpty ? savedScale : '1.0').obs;
-
-    final vddScaleButtons = [
-      buildSectionTitle(localeName.startsWith('zh')
-          ? 'VDD 比例缩放 (自动匹配屏幕)'
-          : 'VDD Scaling (Auto Match Screen)'),
-      Obx(() => Row(
-            children: [
-              Expanded(
-                child: buildSegmentButton(
-                  text: localeName.startsWith('zh') ? '1:1 原生' : '1:1 Native',
-                  selected:
-                      currentScale.value == '1.0' || currentScale.value.isEmpty,
-                  onTap: () async {
-                    currentScale.value = '1.0';
-                    bind.mainSetPeerOptionSync(
-                        id: id, key: 'custom-vdd-scale', value: '1.0');
-                    bind.mainSetPeerOptionSync(
-                        id: id, key: 'custom-resolution', value: '');
-                    sendPhysicalResolutionToServer(
-                      peerId: id,
-                      sessionId: gFFI.sessionId,
-                      forcePhysical: true,
-                    );
-                    BotToast.showText(
-                      text: localeName.startsWith('zh')
-                          ? '已切换为 1:1 原生比例点对点'
-                          : 'Set to 1:1 native scale',
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: buildSegmentButton(
-                  text:
-                      localeName.startsWith('zh') ? '1.5:1 舒适' : '1.5:1 Comfy',
-                  selected: currentScale.value == '1.5',
-                  onTap: () async {
-                    currentScale.value = '1.5';
-                    bind.mainSetPeerOptionSync(
-                        id: id, key: 'custom-vdd-scale', value: '1.5');
-                    bind.mainSetPeerOptionSync(
-                        id: id, key: 'custom-resolution', value: '');
-                    sendPhysicalResolutionToServer(
-                      peerId: id,
-                      sessionId: gFFI.sessionId,
-                      forcePhysical: true,
-                    );
-                    BotToast.showText(
-                      text: localeName.startsWith('zh')
-                          ? '已切换为 1.5:1 舒适缩放'
-                          : 'Set to 1.5:1 scale',
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: buildSegmentButton(
-                  text: localeName.startsWith('zh') ? '2:1 大图标' : '2:1 Big UI',
-                  selected: currentScale.value == '2.0',
-                  onTap: () async {
-                    currentScale.value = '2.0';
-                    bind.mainSetPeerOptionSync(
-                        id: id, key: 'custom-vdd-scale', value: '2.0');
-                    bind.mainSetPeerOptionSync(
-                        id: id, key: 'custom-resolution', value: '');
-                    sendPhysicalResolutionToServer(
-                      peerId: id,
-                      sessionId: gFFI.sessionId,
-                      forcePhysical: true,
-                    );
-                    BotToast.showText(
-                      text: localeName.startsWith('zh')
-                          ? '已切换为 2:1 大图标缩放'
-                          : 'Set to 2:1 scale',
-                    );
-                  },
-                ),
-              ),
-            ],
-          )),
-    ];
-
     final isSingleApp = gFFI.canvasModel.isSingleAppMode.obs;
     final appModeButtons = [
       buildSectionTitle(translate('Program selection')),
@@ -6282,18 +6116,12 @@ void showOptions(
           ...fpsButtons,
           const SizedBox(height: 4),
           ...colorModeButtons,
-          if (isAndroid) ...[
-            const SizedBox(height: 4),
-            ...directSurfaceButtons,
-          ],
           const SizedBox(height: 4),
           ...codecButtons,
           const SizedBox(height: 4),
           ...resolutionButtons,
           const SizedBox(height: 4),
           ...orientationButtons,
-          const SizedBox(height: 4),
-          ...vddScaleButtons,
           const SizedBox(height: 4),
           ...appModeButtons,
           const SizedBox(height: 4),

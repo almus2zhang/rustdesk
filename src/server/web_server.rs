@@ -267,6 +267,7 @@ lazy_static::lazy_static! {
     static ref AUTH_RATE_LIMITS: Mutex<HashMap<String, ClientRateState>> = Mutex::new(HashMap::new());
     static ref LAST_EMAIL_SENT_AT: Mutex<Option<Instant>> = Mutex::new(None);
     static ref WEB_META_LOCK: Mutex<()> = Mutex::new(());
+    static ref IP_GEO_CACHE: Mutex<HashMap<String, String>> = Mutex::new(HashMap::new());
     static ref DISPLAY_SIZE: Mutex<(i32, i32)> = Mutex::new((1920, 1080));
     static ref TUNNEL_PENDING: Mutex<HashMap<String, (Instant, TcpStream, bool)>> = Mutex::new(HashMap::new());
     static ref TUNNEL_ACTIVE: Mutex<HashMap<String, ActiveTunnel>> = Mutex::new(HashMap::new());
@@ -1321,6 +1322,8 @@ pub struct WebAccessRecord {
     #[serde(default)]
     pub ip: String,
     #[serde(default)]
+    pub ip_location: String,
+    #[serde(default)]
     pub auth_method: String,
     #[serde(default)]
     pub connect_ts: i64,
@@ -1330,6 +1333,118 @@ pub struct WebAccessRecord {
     pub duration_secs: u64,
     #[serde(default)]
     pub active: bool,
+}
+
+fn extract_clean_ip(ip_or_peer: &str) -> String {
+    let raw = web_client_key(ip_or_peer);
+    raw.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned()
+}
+
+fn classify_local_ip(ip_str: &str) -> Option<&'static str> {
+    let ip: std::net::IpAddr = ip_str.parse().ok()?;
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            if v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+            {
+                Some("局域网/本机")
+            } else {
+                None
+            }
+        }
+        std::net::IpAddr::V6(v6) => {
+            if v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+            {
+                Some("局域网/本机")
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn lookup_ip_location_cached(ip_or_peer: &str) -> String {
+    let ip = extract_clean_ip(ip_or_peer);
+    if ip.is_empty() {
+        return String::new();
+    }
+    if let Some(local) = classify_local_ip(&ip) {
+        return local.to_owned();
+    }
+    IP_GEO_CACHE
+        .lock()
+        .unwrap()
+        .get(&ip)
+        .cloned()
+        .unwrap_or_default()
+}
+
+async fn lookup_ip_location(ip_or_peer: &str) -> String {
+    let ip = extract_clean_ip(ip_or_peer);
+    if ip.is_empty() {
+        return String::new();
+    }
+    if let Some(local) = classify_local_ip(&ip) {
+        return local.to_owned();
+    }
+    if let Some(cached) = IP_GEO_CACHE.lock().unwrap().get(&ip).cloned() {
+        return cached;
+    }
+    let url = format!(
+        "http://ip-api.com/json/{}?lang=zh-CN&fields=status,country,regionName,city,isp",
+        ip
+    );
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_millis(1800))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return String::new(),
+    };
+    let Ok(resp) = client.get(&url).send().await else {
+        return String::new();
+    };
+    let Ok(v) = resp.json::<serde_json::Value>().await else {
+        return String::new();
+    };
+    if v.get("status").and_then(|s| s.as_str()) != Some("success") {
+        return String::new();
+    }
+    let country = v.get("country").and_then(|s| s.as_str()).unwrap_or("").trim();
+    let region = v.get("regionName").and_then(|s| s.as_str()).unwrap_or("").trim();
+    let city = v.get("city").and_then(|s| s.as_str()).unwrap_or("").trim();
+    let isp = v.get("isp").and_then(|s| s.as_str()).unwrap_or("").trim();
+
+    let mut parts = Vec::new();
+    if !country.is_empty() {
+        parts.push(country);
+    }
+    if !region.is_empty() && region != country {
+        parts.push(region);
+    }
+    if !city.is_empty() && city != region && city != country {
+        parts.push(city);
+    }
+    let mut loc = parts.join(" ");
+    if !isp.is_empty() {
+        if loc.is_empty() {
+            loc = isp.to_owned();
+        } else {
+            loc = format!("{} · {}", loc, isp);
+        }
+    }
+    if !loc.is_empty() {
+        IP_GEO_CACHE.lock().unwrap().insert(ip, loc.clone());
+    }
+    loc
 }
 
 fn unix_ts_now() -> i64 {
@@ -1529,26 +1644,56 @@ fn record_access_start(client_id: &str, ip: &str, auth_method: &str) -> (String,
     rand::thread_rng().fill_bytes(&mut id_raw);
     let record_id = to_hex(&id_raw);
     let connect_ts = unix_ts_now();
+    let cached_loc = lookup_ip_location_cached(ip);
 
-    let _guard = WEB_META_LOCK.lock().unwrap();
-    let mut list = load_access_history();
-    list.insert(
-        0,
-        WebAccessRecord {
-            id: record_id.clone(),
-            client_id: client_id.to_owned(),
-            ip: ip.to_owned(),
-            auth_method: auth_method.to_owned(),
-            connect_ts,
-            disconnect_ts: 0,
-            duration_secs: 0,
-            active: true,
-        },
-    );
-    if list.len() > 100 {
-        list.truncate(100);
+    {
+        let _guard = WEB_META_LOCK.lock().unwrap();
+        let mut list = load_access_history();
+        list.insert(
+            0,
+            WebAccessRecord {
+                id: record_id.clone(),
+                client_id: client_id.to_owned(),
+                ip: ip.to_owned(),
+                ip_location: cached_loc.clone(),
+                auth_method: auth_method.to_owned(),
+                connect_ts,
+                disconnect_ts: 0,
+                duration_secs: 0,
+                active: true,
+            },
+        );
+        if list.len() > 100 {
+            list.truncate(100);
+        }
+        save_access_history(&list);
     }
-    save_access_history(&list);
+
+    if cached_loc.is_empty() && !ip.trim().is_empty() {
+        let rid = record_id.clone();
+        let ip_owned = ip.to_owned();
+        if let Ok(handle) = hbb_common::tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let loc = lookup_ip_location(&ip_owned).await;
+                if !loc.is_empty() {
+                    let _guard = WEB_META_LOCK.lock().unwrap();
+                    let mut list = load_access_history();
+                    let mut changed = false;
+                    for item in &mut list {
+                        if item.id == rid {
+                            item.ip_location = loc;
+                            changed = true;
+                            break;
+                        }
+                    }
+                    if changed {
+                        save_access_history(&list);
+                    }
+                }
+            });
+        }
+    }
+
     (record_id, connect_ts)
 }
 
@@ -1703,7 +1848,13 @@ async fn send_login_auth_email(
     } else {
         format!("{}://{}/{}", req_proto, req_host, rel_path)
     };
-    let peer_esc = escape_html(peer);
+    let ip_loc = lookup_ip_location(peer).await;
+    let peer_display = if ip_loc.is_empty() {
+        peer.to_owned()
+    } else {
+        format!("{} ({})", peer, ip_loc)
+    };
+    let peer_esc = escape_html(&peer_display);
     let cid_esc = escape_html(if client_id.is_empty() { "未提供" } else { client_id });
     let url_esc = escape_html(&full_url);
     let rel_esc = escape_html(&rel_path);

@@ -4193,10 +4193,14 @@ Future<void> showWebAccessHistoryDialog(BuildContext context) async {
                           final r = records[i];
                           final active = r['active'] == true;
                           final ip = '${r['ip'] ?? ''}';
+                          final ipLoc = '${r['ip_location'] ?? ''}';
                           final cid = '${r['client_id'] ?? ''}';
                           final method = '${r['auth_method'] ?? ''}';
                           final connTs = fmtTs(r['connect_ts']);
                           final dur = fmtDur(r['duration_secs']);
+                          final ipText = ip.isEmpty
+                              ? '未知'
+                              : (ipLoc.isNotEmpty ? '$ip ($ipLoc)' : ip);
                           return ListTile(
                             dense: true,
                             contentPadding: const EdgeInsets.symmetric(
@@ -4225,7 +4229,7 @@ Future<void> showWebAccessHistoryDialog(BuildContext context) async {
                                 ),
                                 Expanded(
                                   child: Text(
-                                    'IP: ${ip.isEmpty ? '未知' : ip}  ·  ID: ${cid.isEmpty ? '未提供' : cid}',
+                                    'IP: $ipText  ·  ID: ${cid.isEmpty ? '未提供' : cid}',
                                     style: const TextStyle(
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w600),
