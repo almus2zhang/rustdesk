@@ -3072,7 +3072,13 @@ pub fn main_set_common(_key: String, _value: String) {
         return;
     } else if _key == "clear-web-access-history" {
         let _ = std::thread::spawn(move || {
-            crate::ipc::set_option("web-access-history", "");
+            let raw = crate::ipc::get_options()
+                .get("web-access-history")
+                .cloned()
+                .unwrap_or_default();
+            let updated =
+                crate::server::web_server::clear_disconnected_access_history(&raw);
+            crate::ipc::set_option("web-access-history", &updated);
         })
         .join();
         return;

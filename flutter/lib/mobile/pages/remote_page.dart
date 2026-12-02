@@ -1218,22 +1218,39 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _handleNonIOSSoftKeyboardInput(String newValue) {
     var oldValue = _value;
     _value = newValue;
-    if (oldValue.isNotEmpty &&
-        newValue.isNotEmpty &&
-        oldValue[0] == '1' &&
-        newValue[0] != '1') {
-      // clipboard
-      oldValue = '';
+    if (oldValue == newValue) {
+      return;
     }
-    if (newValue.length == oldValue.length) {
-      // ?
-    } else if (newValue.length < oldValue.length) {
-      final char = 'VK_BACK';
-      inputModel.inputKey(char);
-    } else {
-      final content = newValue.substring(oldValue.length);
+
+    int prefix = 0;
+    final minLen = min(oldValue.length, newValue.length);
+    while (prefix < minLen && oldValue[prefix] == newValue[prefix]) {
+      prefix++;
+    }
+
+    int suffix = 0;
+    while (suffix < minLen - prefix &&
+        oldValue[oldValue.length - 1 - suffix] ==
+            newValue[newValue.length - 1 - suffix]) {
+      suffix++;
+    }
+
+    // If the entire placeholder was replaced (e.g. paste over all '1's), don't
+    // emit 1024 backspaces; just input the new text.
+    final isFullReplace =
+        oldValue.isNotEmpty && newValue.isNotEmpty && prefix == 0 && suffix == 0;
+    final deletedCount = isFullReplace ? 0 : (oldValue.length - prefix - suffix);
+    final content = isFullReplace
+        ? newValue
+        : newValue.substring(prefix, newValue.length - suffix);
+
+    for (int i = 0; i < deletedCount; i++) {
+      inputModel.inputKey('VK_BACK');
+    }
+
+    if (content.isNotEmpty) {
       if (content.length > 1) {
-        if (oldValue != '' &&
+        if (!isFullReplace &&
             content.length == 2 &&
             (content == '""' ||
                 content == '()' ||
@@ -1337,6 +1354,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // destroy first, so that our _value trick can work
     _value = initText;
     _textController.text = _value;
+    _textController.selection = TextSelection.collapsed(offset: _value.length);
     setState(() => _showEdit = false);
     _timer?.cancel();
     _timer = Timer(kMobileDelaySoftKeyboard, () {

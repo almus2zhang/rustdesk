@@ -1616,6 +1616,19 @@ pub fn mark_access_records_disconnected(raw: &str, target: &str) -> String {
     }
 }
 
+pub fn clear_disconnected_access_history(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let list = serde_json::from_str::<Vec<WebAccessRecord>>(raw).unwrap_or_default();
+    let kept: Vec<WebAccessRecord> = list.into_iter().filter(|item| item.active).collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&kept).unwrap_or_default()
+    }
+}
+
 fn process_pending_kicks() {
     let raw = Config::get_option(WEB_KICK_RECORDS_OPTION);
     let trimmed = raw.trim();
