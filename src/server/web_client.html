@@ -70,8 +70,8 @@ html,body{width:100%;height:100%;background:#0f1117;color:#e6edf3;font-family:-a
       </div>
     </div>
     <div id="email-gate-wrap">
-      <div id="email-gate-tip" class="gate-tip">人机验证已通过，请点击下方按钮申请邮件授权。</div>
-      <button id="req-email-btn" class="btn" type="button">申请授权（发送授权邮件）</button>
+      <div id="email-gate-tip" class="gate-tip">人机验证已通过，请点击下方按钮向管理员发送授权请求。</div>
+      <button id="req-email-btn" class="btn" type="button">向管理员发送授权请求</button>
     </div>
     <button id="back-login-btn" class="btn-sec" type="button" style="display:none">返回重新登录</button>
     <div id="login-status" class="err" style="display:none;color:#58a6ff">等待被控端授权…</div>
@@ -378,7 +378,7 @@ function clearCooldownTimer() {
 function updateEmailBtnState(sending = false) {
   if (sending) {
     reqEmailBtn.disabled = true;
-    reqEmailBtn.textContent = '正在发送授权邮件…';
+    reqEmailBtn.textContent = '正在向管理员发送授权请求…';
     return;
   }
   if (cooldownLeft > 0) {
@@ -386,7 +386,7 @@ function updateEmailBtnState(sending = false) {
     reqEmailBtn.textContent = `冷却中 ${cooldownLeft}s（每分钟限申请 1 次）`;
   } else {
     reqEmailBtn.disabled = false;
-    reqEmailBtn.textContent = emailPollStarted ? '重新申请授权（发送邮件）' : '申请授权（发送授权邮件）';
+    reqEmailBtn.textContent = emailPollStarted ? '重新向管理员发送授权请求' : '向管理员发送授权请求';
   }
 }
 
@@ -570,7 +570,7 @@ async function finishBotDrag(e) {
     loginErr.textContent = '';
     botWrap.style.display = 'none';
     emailGateWrap.style.display = 'block';
-    emailGateTip.textContent = `人机验证通过！点击下方按钮发送授权邮件${pendingEmailTo ? '至 ' + pendingEmailTo : ''}。`;
+    emailGateTip.textContent = '人机验证通过！请点击下方按钮向管理员发送授权请求。';
     startEmailCooldown(data.cooldown_remaining || 0);
   } catch (err) {
     setBotDragPos(0);
@@ -622,12 +622,11 @@ reqEmailBtn.onclick = async () => {
     if (!r.ok || !data.ok) {
       if (data.retry_after) startEmailCooldown(data.retry_after);
       else updateEmailBtnState(false);
-      loginErr.textContent = data.error || '发送授权邮件失败';
+      loginErr.textContent = data.error || '发送授权请求失败';
       if (data.expired) resetToLoginForm(true);
       return;
     }
-    const targetEmail = data.email_to || pendingEmailTo;
-    loginStatus.textContent = `已发送授权邮件${targetEmail ? '（' + targetEmail + '）' : ''}，请用浏览器打开邮件中的 key/随机key 链接完成授权…`;
+    loginStatus.textContent = '已向管理员发送授权请求，请等待管理员同意授权申请…';
     loginStatus.style.display = 'block';
     startEmailCooldown(data.cooldown || 60);
     if (!emailPollStarted) {
