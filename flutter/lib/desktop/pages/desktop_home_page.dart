@@ -94,6 +94,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
       if (isWindows && !isOutgoingOnly) buildUsbDisplayBoard(context),
+      if (isWindows && !isOutgoingOnly) buildWebControlBoard(context),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -464,6 +465,91 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                         ),
                       ],
                     ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget buildWebControlBoard(BuildContext context) {
+    final textColor = Theme.of(context).textTheme.titleLarge?.color;
+    return Container(
+      margin: const EdgeInsets.only(left: 20, right: 11, top: 8, bottom: 4),
+      height: 58,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
+        children: [
+          Container(
+            width: 2,
+            height: 50,
+            decoration: const BoxDecoration(color: MyTheme.accent),
+          ).marginOnly(top: 5),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(left: 7),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    height: 24,
+                    child: Text(
+                      'Web 远程管理',
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: textColor?.withOpacity(0.5),
+                      ),
+                    ).marginOnly(top: 3),
+                  ),
+                  Row(
+                    children: [
+                      SizedBox(
+                        height: 28,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            side: BorderSide(
+                                color: MyTheme.accent.withOpacity(0.6)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ),
+                          onPressed: () =>
+                              showWebTrustedClientsDialog(context),
+                          icon: Icon(Icons.devices_outlined,
+                              size: 13, color: MyTheme.accent),
+                          label: const Text(
+                            '授权记录',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        height: 28,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            side: BorderSide(
+                                color: MyTheme.accent.withOpacity(0.6)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ),
+                          onPressed: () => showWebAccessHistoryDialog(context),
+                          icon: Icon(Icons.history_outlined,
+                              size: 13, color: MyTheme.accent),
+                          label: const Text(
+                            '接入记录',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

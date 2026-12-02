@@ -2133,146 +2133,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                     '管理列表',
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
-                  onTap: locked
-                      ? null
-                      : () async {
-                          String fmtTs(dynamic raw) {
-                            final ts = int.tryParse('${raw ?? 0}') ?? 0;
-                            if (ts <= 0) return '未知';
-                            final dt = DateTime.fromMillisecondsSinceEpoch(
-                                ts * 1000);
-                            String two(int n) =>
-                                n.toString().padLeft(2, '0');
-                            return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
-                                '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
-                          }
-
-                          List<Map<String, dynamic>> items = [];
-                          var loading = true;
-
-                          Future<void> reload(
-                              void Function(VoidCallback) setDlgState) async {
-                            final raw = await bind.mainGetCommon(
-                                key: 'web-trusted-clients-list');
-                            List<Map<String, dynamic>> parsed = [];
-                            try {
-                              final list = jsonDecode(raw) as List<dynamic>;
-                              parsed = list
-                                  .whereType<Map>()
-                                  .map((m) => Map<String, dynamic>.from(m))
-                                  .toList();
-                            } catch (_) {}
-                            setDlgState(() {
-                              items = parsed;
-                              loading = false;
-                            });
-                          }
-
-                          var started = false;
-                          await showDialog<void>(
-                            context: context,
-                            builder: (ctx) => StatefulBuilder(
-                              builder: (ctx, setDlgState) {
-                                if (!started) {
-                                  started = true;
-                                  reload(setDlgState);
-                                }
-                                return AlertDialog(
-                                  title: const Text('已记忆的 Web 客户端授权'),
-                                  content: SizedBox(
-                                    width: 520,
-                                    height: 360,
-                                    child: loading
-                                        ? const Center(
-                                            child: CircularProgressIndicator())
-                                        : items.isEmpty
-                                            ? const Center(
-                                                child: Text('暂无已记忆的客户端'))
-                                            : ListView.separated(
-                                                itemCount: items.length,
-                                                separatorBuilder: (_, __) =>
-                                                    const Divider(height: 1),
-                                                itemBuilder: (ctx, i) {
-                                                  final it = items[i];
-                                                  final cid =
-                                                      '${it['client_id'] ?? ''}';
-                                                  final ip = '${it['ip'] ?? ''}';
-                                                  final mode =
-                                                      '${it['auth_mode'] ?? ''}';
-                                                  final firstTs =
-                                                      fmtTs(it['first_auth_ts']);
-                                                  final lastTs = fmtTs(
-                                                      it['last_access_ts']);
-                                                  return ListTile(
-                                                    dense: true,
-                                                    contentPadding:
-                                                        const EdgeInsets
-                                                            .symmetric(
-                                                            horizontal: 4,
-                                                            vertical: 2),
-                                                    title: Text(
-                                                      'ID: $cid',
-                                                      style: const TextStyle(
-                                                          fontSize: 13,
-                                                          fontWeight:
-                                                              FontWeight.w600),
-                                                    ),
-                                                    subtitle: Text(
-                                                      'IP: ${ip.isEmpty ? '未知' : ip}  ·  方式: ${mode.isEmpty ? '未知' : mode}\n'
-                                                      '最近访问: $lastTs  |  首次授权: $firstTs',
-                                                      style: const TextStyle(
-                                                          fontSize: 11.5),
-                                                    ),
-                                                    trailing: IconButton(
-                                                      tooltip: '删除此设备授权',
-                                                      icon: const Icon(
-                                                          Icons.delete_outline,
-                                                          color: Colors.redAccent),
-                                                      onPressed: () async {
-                                                        await bind.mainSetCommon(
-                                                          key:
-                                                              'remove-web-trusted-client',
-                                                          value: cid,
-                                                        );
-                                                        if (ctx.mounted) {
-                                                          await reload(
-                                                              setDlgState);
-                                                        }
-                                                      },
-                                                    ),
-                                                  );
-                                                },
-                                              ),
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => reload(setDlgState),
-                                      child: const Text('刷新'),
-                                    ),
-                                    if (items.isNotEmpty)
-                                      TextButton(
-                                        onPressed: () async {
-                                          await bind.mainSetOption(
-                                              key: 'web-trusted-clients',
-                                              value: '');
-                                          if (ctx.mounted) {
-                                            await reload(setDlgState);
-                                          }
-                                        },
-                                        child: const Text('全部清空',
-                                            style:
-                                                TextStyle(color: Colors.red)),
-                                      ),
-                                    TextButton(
-                                      onPressed: () => Navigator.pop(ctx),
-                                      child: Text(translate('Close')),
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
-                          );
-                        },
+                  onTap: () => showWebTrustedClientsDialog(context),
                 ),
               if (!isWeb) divider,
               if (!isWeb)
@@ -2283,206 +2144,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                     '查看记录',
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
-                  onTap: () async {
-                    String fmtTs(dynamic raw) {
-                      final ts = int.tryParse('${raw ?? 0}') ?? 0;
-                      if (ts <= 0) return '未知';
-                      final dt =
-                          DateTime.fromMillisecondsSinceEpoch(ts * 1000);
-                      String two(int n) => n.toString().padLeft(2, '0');
-                      return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
-                          '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
-                    }
-
-                    String fmtDur(dynamic raw) {
-                      final secs = int.tryParse('${raw ?? 0}') ?? 0;
-                      if (secs < 60) return '$secs秒';
-                      final m = secs ~/ 60;
-                      final s = secs % 60;
-                      if (m < 60) return '$m分$s秒';
-                      final h = m ~/ 60;
-                      final rm = m % 60;
-                      return '$h小时$rm分$s秒';
-                    }
-
-                    List<Map<String, dynamic>> records = [];
-                    var loading = true;
-
-                    Future<void> reload(
-                        void Function(VoidCallback) setDlgState) async {
-                      final raw = await bind.mainGetCommon(
-                          key: 'web-access-history');
-                      List<Map<String, dynamic>> parsed = [];
-                      try {
-                        final list = jsonDecode(raw) as List<dynamic>;
-                        parsed = list
-                            .whereType<Map>()
-                            .map((m) => Map<String, dynamic>.from(m))
-                            .toList();
-                      } catch (_) {}
-                      setDlgState(() {
-                        records = parsed;
-                        loading = false;
-                      });
-                    }
-
-                    var started = false;
-                    await showDialog<void>(
-                      context: context,
-                      builder: (ctx) => StatefulBuilder(
-                        builder: (ctx, setDlgState) {
-                          if (!started) {
-                            started = true;
-                            reload(setDlgState);
-                          }
-                          return AlertDialog(
-                            title: const Text('Web 客户端接入历史记录'),
-                            content: SizedBox(
-                              width: 560,
-                              height: 380,
-                              child: loading
-                                  ? const Center(
-                                      child: CircularProgressIndicator())
-                                  : records.isEmpty
-                                      ? const Center(child: Text('暂无接入历史记录'))
-                                      : ListView.separated(
-                                          itemCount: records.length,
-                                          separatorBuilder: (_, __) =>
-                                              const Divider(height: 1),
-                                          itemBuilder: (ctx, i) {
-                                            final r = records[i];
-                                            final active = r['active'] == true;
-                                            final ip = '${r['ip'] ?? ''}';
-                                            final cid =
-                                                '${r['client_id'] ?? ''}';
-                                            final method =
-                                                '${r['auth_method'] ?? ''}';
-                                            final connTs =
-                                                fmtTs(r['connect_ts']);
-                                            final dur =
-                                                fmtDur(r['duration_secs']);
-                                            return ListTile(
-                                              dense: true,
-                                              contentPadding:
-                                                  const EdgeInsets.symmetric(
-                                                      horizontal: 4,
-                                                      vertical: 2),
-                                              title: Row(
-                                                children: [
-                                                  Container(
-                                                    padding: const EdgeInsets
-                                                        .symmetric(
-                                                        horizontal: 6,
-                                                        vertical: 1),
-                                                    margin:
-                                                        const EdgeInsets.only(
-                                                            right: 8),
-                                                    decoration: BoxDecoration(
-                                                      color: active
-                                                          ? Colors.green
-                                                              .withOpacity(0.18)
-                                                          : Colors.grey
-                                                              .withOpacity(0.18),
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              4),
-                                                    ),
-                                                    child: Text(
-                                                      active ? '在线' : '已断开',
-                                                      style: TextStyle(
-                                                        fontSize: 11,
-                                                        color: active
-                                                            ? Colors.green
-                                                            : Colors.grey,
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                  Expanded(
-                                                    child: Text(
-                                                      'IP: ${ip.isEmpty ? '未知' : ip}  ·  ID: ${cid.isEmpty ? '未提供' : cid}',
-                                                      style: const TextStyle(
-                                                          fontSize: 12.5,
-                                                          fontWeight:
-                                                              FontWeight.w600),
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                              subtitle: Text(
-                                                '方式: $method  ·  接入: $connTs  ·  时长: $dur',
-                                                style: const TextStyle(
-                                                    fontSize: 11.5),
-                                              ),
-                                              trailing: active
-                                                  ? TextButton(
-                                                      onPressed: () async {
-                                                        final rid =
-                                                            '${r['id'] ?? ''}';
-                                                        if (rid.isEmpty) return;
-                                                        await bind.mainSetCommon(
-                                                          key: 'kick-web-client',
-                                                          value: rid,
-                                                        );
-                                                        if (ctx.mounted) {
-                                                          await reload(setDlgState);
-                                                        }
-                                                      },
-                                                      style: TextButton.styleFrom(
-                                                        foregroundColor: Colors.red,
-                                                        padding: const EdgeInsets.symmetric(
-                                                            horizontal: 8),
-                                                      ),
-                                                      child: const Text('踢除'),
-                                                    )
-                                                  : null,
-                                            );
-                                          },
-                                        ),
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => reload(setDlgState),
-                                child: const Text('刷新'),
-                              ),
-                              if (records.any((r) => r['active'] == true))
-                                TextButton(
-                                  onPressed: () async {
-                                    await bind.mainSetCommon(
-                                        key: 'kick-web-client', value: 'ALL');
-                                    if (ctx.mounted) {
-                                      await reload(setDlgState);
-                                    }
-                                  },
-                                  child: const Text('踢除全部在线',
-                                      style: TextStyle(color: Colors.red)),
-                                ),
-                              if (records.isNotEmpty)
-                                TextButton(
-                                  onPressed: () async {
-                                    await bind.mainSetCommon(
-                                        key: 'clear-web-access-history',
-                                        value: '');
-                                    if (ctx.mounted) {
-                                      await reload(setDlgState);
-                                    }
-                                  },
-                                  child: const Text('清空历史',
-                                      style: TextStyle(color: Colors.red)),
-                                ),
-                              TextButton(
-                                onPressed: () => Navigator.pop(ctx),
-                                child: Text(translate('Close')),
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    );
-                  },
+                  onTap: () => showWebAccessHistoryDialog(context),
                 ),
               if (!isWeb) divider,
               if (!isWeb)
@@ -4352,6 +4014,293 @@ void showVddGuideDialog(BuildContext context) {
       ],
     );
   });
+}
+
+Future<void> showWebTrustedClientsDialog(BuildContext context) async {
+  String fmtTs(dynamic raw) {
+    final ts = int.tryParse('${raw ?? 0}') ?? 0;
+    if (ts <= 0) return '未知';
+    final dt = DateTime.fromMillisecondsSinceEpoch(ts * 1000);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
+        '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+  }
+
+  List<Map<String, dynamic>> items = [];
+  var loading = true;
+
+  Future<void> reload(void Function(VoidCallback) setDlgState) async {
+    final raw = await bind.mainGetCommon(key: 'web-trusted-clients-list');
+    List<Map<String, dynamic>> parsed = [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      parsed =
+          list.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+    } catch (_) {}
+    setDlgState(() {
+      items = parsed;
+      loading = false;
+    });
+  }
+
+  var started = false;
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlgState) {
+        if (!started) {
+          started = true;
+          reload(setDlgState);
+        }
+        return AlertDialog(
+          title: const Text('已记忆的 Web 客户端授权'),
+          content: SizedBox(
+            width: 520,
+            height: 360,
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : items.isEmpty
+                    ? const Center(child: Text('暂无已记忆的客户端'))
+                    : ListView.separated(
+                        itemCount: items.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (ctx, i) {
+                          final it = items[i];
+                          final cid = '${it['client_id'] ?? ''}';
+                          final ip = '${it['ip'] ?? ''}';
+                          final mode = '${it['auth_mode'] ?? ''}';
+                          final firstTs = fmtTs(it['first_auth_ts']);
+                          final lastTs = fmtTs(it['last_access_ts']);
+                          return ListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 4, vertical: 2),
+                            title: Text(
+                              'ID: $cid',
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              'IP: ${ip.isEmpty ? '未知' : ip}  ·  方式: ${mode.isEmpty ? '未知' : mode}\n'
+                              '最近访问: $lastTs  |  首次授权: $firstTs',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            trailing: IconButton(
+                              tooltip: '删除此设备授权',
+                              icon: const Icon(Icons.delete_outline,
+                                  color: Colors.redAccent),
+                              onPressed: () async {
+                                await bind.mainSetCommon(
+                                  key: 'remove-web-trusted-client',
+                                  value: cid,
+                                );
+                                if (ctx.mounted) {
+                                  await reload(setDlgState);
+                                }
+                              },
+                            ),
+                          );
+                        },
+                      ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => reload(setDlgState),
+              child: const Text('刷新'),
+            ),
+            if (items.isNotEmpty)
+              TextButton(
+                onPressed: () async {
+                  await bind.mainSetOption(
+                      key: 'web-trusted-clients', value: '');
+                  if (ctx.mounted) {
+                    await reload(setDlgState);
+                  }
+                },
+                child: const Text('全部清空', style: TextStyle(color: Colors.red)),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(translate('Close')),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+Future<void> showWebAccessHistoryDialog(BuildContext context) async {
+  String fmtTs(dynamic raw) {
+    final ts = int.tryParse('${raw ?? 0}') ?? 0;
+    if (ts <= 0) return '未知';
+    final dt = DateTime.fromMillisecondsSinceEpoch(ts * 1000);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
+        '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+  }
+
+  String fmtDur(dynamic raw) {
+    final secs = int.tryParse('${raw ?? 0}') ?? 0;
+    if (secs < 60) return '$secs秒';
+    final m = secs ~/ 60;
+    final s = secs % 60;
+    if (m < 60) return '$m分$s秒';
+    final h = m ~/ 60;
+    final rm = m % 60;
+    return '$h小时$rm分$s秒';
+  }
+
+  List<Map<String, dynamic>> records = [];
+  var loading = true;
+
+  Future<void> reload(void Function(VoidCallback) setDlgState) async {
+    final raw = await bind.mainGetCommon(key: 'web-access-history');
+    List<Map<String, dynamic>> parsed = [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      parsed =
+          list.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+    } catch (_) {}
+    setDlgState(() {
+      records = parsed;
+      loading = false;
+    });
+  }
+
+  var started = false;
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlgState) {
+        if (!started) {
+          started = true;
+          reload(setDlgState);
+        }
+        return AlertDialog(
+          title: const Text('Web 客户端接入历史记录'),
+          content: SizedBox(
+            width: 560,
+            height: 380,
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : records.isEmpty
+                    ? const Center(child: Text('暂无接入历史记录'))
+                    : ListView.separated(
+                        itemCount: records.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (ctx, i) {
+                          final r = records[i];
+                          final active = r['active'] == true;
+                          final ip = '${r['ip'] ?? ''}';
+                          final cid = '${r['client_id'] ?? ''}';
+                          final method = '${r['auth_method'] ?? ''}';
+                          final connTs = fmtTs(r['connect_ts']);
+                          final dur = fmtDur(r['duration_secs']);
+                          return ListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 4, vertical: 2),
+                            title: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 1),
+                                  margin: const EdgeInsets.only(right: 8),
+                                  decoration: BoxDecoration(
+                                    color: active
+                                        ? Colors.green.withOpacity(0.18)
+                                        : Colors.grey.withOpacity(0.18),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    active ? '在线' : '已断开',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color:
+                                          active ? Colors.green : Colors.grey,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    'IP: ${ip.isEmpty ? '未知' : ip}  ·  ID: ${cid.isEmpty ? '未提供' : cid}',
+                                    style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            subtitle: Text(
+                              '方式: $method  ·  接入: $connTs  ·  时长: $dur',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            trailing: active
+                                ? TextButton(
+                                    onPressed: () async {
+                                      final rid = '${r['id'] ?? ''}';
+                                      if (rid.isEmpty) return;
+                                      await bind.mainSetCommon(
+                                        key: 'kick-web-client',
+                                        value: rid,
+                                      );
+                                      if (ctx.mounted) {
+                                        await reload(setDlgState);
+                                      }
+                                    },
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.red,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                    ),
+                                    child: const Text('踢除'),
+                                  )
+                                : null,
+                          );
+                        },
+                      ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => reload(setDlgState),
+              child: const Text('刷新'),
+            ),
+            if (records.any((r) => r['active'] == true))
+              TextButton(
+                onPressed: () async {
+                  await bind.mainSetCommon(
+                      key: 'kick-web-client', value: 'ALL');
+                  if (ctx.mounted) {
+                    await reload(setDlgState);
+                  }
+                },
+                child: const Text('踢除全部在线',
+                    style: TextStyle(color: Colors.red)),
+              ),
+            if (records.isNotEmpty)
+              TextButton(
+                onPressed: () async {
+                  await bind.mainSetCommon(
+                      key: 'clear-web-access-history', value: '');
+                  if (ctx.mounted) {
+                    await reload(setDlgState);
+                  }
+                },
+                child:
+                    const Text('清空历史', style: TextStyle(color: Colors.red)),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(translate('Close')),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 }
 
 //#endregion
