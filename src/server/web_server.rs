@@ -334,6 +334,16 @@ fn is_web_view_only() -> bool {
     Config::get_option("enable-web-view-only") == "Y"
 }
 
+/// Number of active, controllable Web sessions.
+/// When the Web side is view-only it cannot touch the desktop, so it is not
+/// counted (the local settings page must not lock for a pure viewer).
+pub fn active_web_session_count() -> usize {
+    if is_web_view_only() {
+        return 0;
+    }
+    WEB_SESSIONS.lock().unwrap().len()
+}
+
 /// Starts the built-in HTTP `.avi` Web Remote Desktop & tunnel server once.
 pub fn start_web_avi_server(server: crate::server::ServerPtr) {
     STARTED.call_once(|| {

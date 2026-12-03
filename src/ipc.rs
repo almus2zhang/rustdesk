@@ -789,12 +789,18 @@ async fn handle(data: Data, stream: &mut Connection) {
         },
         #[cfg(feature = "flutter")]
         Data::VideoConnCount(None) => {
-            let n = crate::server::AUTHED_CONNS
+            let mut n = crate::server::AUTHED_CONNS
                 .lock()
                 .unwrap()
                 .iter()
                 .filter(|x| x.conn_type == crate::server::AuthConnType::Remote)
                 .count();
+            // Count controllable Web sessions too, so the local settings page
+            // is locked while a Web client can drive the desktop.
+            #[cfg(target_os = "windows")]
+            {
+                n += crate::server::web_server::active_web_session_count();
+            }
             allow_err!(stream.send(&Data::VideoConnCount(Some(n))).await);
         }
         Data::Config((name, value)) => match value {

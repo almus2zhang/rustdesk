@@ -55,6 +55,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   final RxBool _block = false.obs;
   final RxBool _blockLeftTop = false.obs;
   final RxBool _blockLeftBottom = false.obs;
+  final RxBool _blockWebSwitch = false.obs;
 
   final GlobalKey _childKey = GlobalKey();
 
@@ -497,14 +498,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     final textColor = Theme.of(context).textTheme.titleLarge?.color;
     return Container(
       margin: const EdgeInsets.only(left: 20, right: 11, top: 8, bottom: 4),
-      height: 58,
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.baseline,
-        textBaseline: TextBaseline.alphabetic,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             width: 2,
-            height: 50,
+            height: 74,
             decoration: const BoxDecoration(color: MyTheme.accent),
           ).marginOnly(top: 5),
           Expanded(
@@ -568,6 +567,75 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 2),
+                  buildRemoteBlock(
+                    block: _blockWebSwitch,
+                    mask: false,
+                    use: canBeBlocked,
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          height: 30,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.web_outlined,
+                                  size: 14, color: MyTheme.accent),
+                              const SizedBox(width: 4),
+                              Text('开启 Web 端',
+                                  style: TextStyle(
+                                      fontSize: 11.5, color: textColor)),
+                              SizedBox(
+                                width: 34,
+                                height: 20,
+                                child: Switch(
+                                  value: bind.mainGetOptionSync(
+                                          key: 'enable-web-avi') !=
+                                      'N',
+                                  onChanged: (value) async {
+                                    await bind.mainSetOption(
+                                        key: 'enable-web-avi',
+                                        value: value ? 'Y' : 'N');
+                                    setState(() {});
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        SizedBox(
+                          height: 30,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.visibility_outlined,
+                                  size: 14, color: MyTheme.accent),
+                              const SizedBox(width: 4),
+                              Text('只观看',
+                                  style: TextStyle(
+                                      fontSize: 11.5, color: textColor)),
+                              SizedBox(
+                                width: 34,
+                                height: 20,
+                                child: Switch(
+                                  value: bind.mainGetOptionSync(
+                                          key: 'enable-web-view-only') ==
+                                      'Y',
+                                  onChanged: (value) async {
+                                    await bind.mainSetOption(
+                                        key: 'enable-web-view-only',
+                                        value: value ? 'Y' : 'N');
+                                    setState(() {});
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
