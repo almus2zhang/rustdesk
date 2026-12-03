@@ -251,11 +251,24 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     return children;
   }
 
+  final TextEditingController _unlockPwdCtrl = TextEditingController();
+
   Widget _buildBlock({required List<Widget> children}) {
     // check both mouseMoveTime and videoConnCount
     return Obx(() {
-      final videoConnBlock =
-          _canBeBlocked.value && stateGlobal.videoConnCount > 0;
+      if (stateGlobal.videoConnCount <= 0 &&
+          stateGlobal.settingsUnlockedByPassword.value) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          stateGlobal.settingsUnlockedByPassword.value = false;
+        });
+      }
+      final videoConnBlock = _canBeBlocked.value &&
+          stateGlobal.videoConnCount > 0 &&
+          !stateGlobal.settingsUnlockedByPassword.value;
+      final hasUnlockPwd = bind
+          .mainGetOptionSync(key: 'settings-unlock-password')
+          .trim()
+          .isNotEmpty;
       return Stack(children: [
         buildRemoteBlock(
           block: _block,
@@ -268,10 +281,66 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
         ),
         if (videoConnBlock)
           Container(
-            color: Colors.black.withOpacity(0.5),
+            color: Colors.black.withOpacity(0.55),
+            alignment: Alignment.center,
+            child: hasUnlockPwd
+                ? Card(
+                    elevation: 6,
+                    child: Container(
+                      width: 340,
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            '远程连接中，设置已锁定',
+                            style: TextStyle(
+                                fontSize: 15, fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            '输入预先设置的「设置密码」后可解锁修改设置：',
+                            style: TextStyle(fontSize: 12.5, color: Colors.grey),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _unlockPwdCtrl,
+                            obscureText: true,
+                            decoration: const InputDecoration(
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                              labelText: '设置密码',
+                            ),
+                            onSubmitted: (_) => _tryUnlockSettings(),
+                          ),
+                          const SizedBox(height: 12),
+                          ElevatedButton(
+                            onPressed: _tryUnlockSettings,
+                            child: const Text('解锁设置'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
           )
       ]);
     });
+  }
+
+  void _tryUnlockSettings() {
+    final saved =
+        bind.mainGetOptionSync(key: 'settings-unlock-password').trim();
+    if (saved.isNotEmpty && _unlockPwdCtrl.text == saved) {
+      _unlockPwdCtrl.clear();
+      stateGlobal.settingsUnlockedByPassword.value = true;
+      _canBeBlocked.value = false;
+      _block.value = false;
+      showToast('设置已解锁，当前会话可修改被控端设置');
+    } else {
+      showToast('设置密码错误');
+    }
   }
 
   @override
@@ -1470,6 +1539,68 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             // if (usePassword)
             //   hide_cm(!locked).marginOnly(left: _kContentHSubMargin - 6),
             if (usePassword) radios[2],
+            const Divider(height: 16),
+            ListTile(
+              dense: true,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: _kContentHMargin),
+              title: const Text('设置修改密码（远程连接时验证解锁设置）'),
+              subtitle: Text(
+                bind
+                        .mainGetOptionSync(key: 'settings-unlock-password')
+                        .trim()
+                        .isEmpty
+                    ? '未设置（远程连接时禁止修改设置）'
+                    : '已设置（远程连接时输入此密码可解锁修改设置）',
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              trailing: OutlinedButton(
+                onPressed: locked
+                    ? null
+                    : () async {
+                        final ctrl = TextEditingController(
+                          text: bind.mainGetOptionSync(
+                              key: 'settings-unlock-password'),
+                        );
+                        await showDialog<void>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('设置修改密码'),
+                            content: SizedBox(
+                              width: 340,
+                              child: TextField(
+                                controller: ctrl,
+                                obscureText: true,
+                                decoration: const InputDecoration(
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                  labelText: '设置密码（留空则清除并禁止远程解锁）',
+                                ),
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: Text(translate('Cancel')),
+                              ),
+                              ElevatedButton(
+                                onPressed: () async {
+                                  await bind.mainSetOption(
+                                    key: 'settings-unlock-password',
+                                    value: ctrl.text.trim(),
+                                  );
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                  setState(() {});
+                                },
+                                child: Text(translate('OK')),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                child: const Text('设置 / 修改'),
+              ),
+            ),
           ]);
         })));
   }

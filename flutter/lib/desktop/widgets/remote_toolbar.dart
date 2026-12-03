@@ -2160,10 +2160,16 @@ class _MicButton extends StatelessWidget {
           ? '远程麦克风已激活（点击关闭）'
           : (isWaiting ? '等待被控端接听…（点击取消）' : '开启远程麦克风（发送本机麦克风到被控端）');
       return _IconMenuButton(
-        icon: Icon(
-          isConnected || isWaiting ? Icons.mic_rounded : Icons.mic_none_rounded,
-          size: 18,
-          color: (isConnected || isWaiting) ? Colors.white : null,
+        icon: SizedBox(
+          width: _ToolbarTheme.buttonSize,
+          height: _ToolbarTheme.buttonSize,
+          child: Center(
+            child: Icon(
+              isConnected || isWaiting ? Icons.mic_rounded : Icons.mic_none_rounded,
+              size: 20,
+              color: Colors.white,
+            ),
+          ),
         ),
         tooltip: tooltip,
         color: color,
@@ -2740,19 +2746,16 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
               ),
             )),
         if (!isMacOS && !isWebDesktop)
-          Obx(() => Offstage(
-                offstage: isFullscreen.isFalse,
-                child: buttonWrapper(
-                  widget.setMinimize,
-                  Tooltip(
-                    message: translate('Minimize'),
-                    child: Icon(
-                      Icons.remove,
-                      size: iconSize,
-                    ),
-                  ),
-                ),
-              )),
+          buttonWrapper(
+            widget.setMinimize,
+            Tooltip(
+              message: translate('Minimize'),
+              child: Icon(
+                Icons.remove,
+                size: iconSize,
+              ),
+            ),
+          ),
         buttonWrapper(
           () => setState(() {
             widget.toolbarState.switchCollapse(widget.sessionId);

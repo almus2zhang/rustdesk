@@ -44,6 +44,7 @@ class StateGlobal {
   RxBool get showTabBar => _showTabBar;
   RxDouble get resizeEdgeSize => _resizeEdgeSize;
   RxDouble get windowBorderWidth => _windowBorderWidth;
+  final RxBool settingsUnlockedByPassword = false.obs;
 
   resetLastResolutionGroupValues(String peerId) {
     _lastResolutionGroupValues[peerId] = {};

@@ -3129,6 +3129,9 @@ Future<bool> canBeBlocked() async {
     // so it should never be blocked by a remote session.
     return false;
   }
+  if (stateGlobal.settingsUnlockedByPassword.value) {
+    return false;
+  }
   // First check control permission
   final controlPermission = await bind.mainGetCommon(
       key: "is-remote-modify-enabled-by-control-permissions");
