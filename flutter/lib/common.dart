@@ -3149,6 +3149,103 @@ Future<bool> canBeBlocked() async {
   return accessMode == 'view' || (isCustomAccessMode && !option);
 }
 
+const String kSettingsUnlockPasswordOption = 'settings-unlock-password';
+
+/// Ask the local user to set the password that will be required to modify
+/// settings while a remote session is connected.
+Future<void> showSetSettingsUnlockPasswordDialog(BuildContext context) async {
+  final ctrl = TextEditingController(
+      text: bind.mainGetOptionSync(key: kSettingsUnlockPasswordOption));
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('设置修改密码'),
+      content: SizedBox(
+        width: 340,
+        child: TextField(
+          controller: ctrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            isDense: true,
+            labelText: '远程连接时解锁设置所需密码（留空则清除）',
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(translate('Cancel')),
+        ),
+        ElevatedButton(
+          onPressed: () async {
+            await bind.mainSetOption(
+                key: kSettingsUnlockPasswordOption, value: ctrl.text.trim());
+            if (ctx.mounted) Navigator.pop(ctx);
+          },
+          child: Text(translate('OK')),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Verify the settings-unlock password. Returns true when the caller may
+/// proceed (already unlocked, no password configured, or correct password).
+Future<bool> verifySettingsUnlockPassword(BuildContext context) async {
+  if (stateGlobal.settingsUnlockedByPassword.value) return true;
+  final saved = bind.mainGetOptionSync(key: kSettingsUnlockPasswordOption).trim();
+  if (saved.isEmpty) return true;
+  final ctrl = TextEditingController();
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('远程连接中，设置已锁定'),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('输入「设置密码」后可解锁修改设置：',
+                style: TextStyle(fontSize: 12.5, color: Colors.grey)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                isDense: true,
+                labelText: '设置密码',
+              ),
+              onSubmitted: (_) => Navigator.pop(ctx, ctrl.text.trim() == saved),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: Text(translate('Cancel')),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(ctx, ctrl.text.trim() == saved),
+          child: const Text('解锁设置'),
+        ),
+      ],
+    ),
+  );
+  if (ok == true) {
+    stateGlobal.settingsUnlockedByPassword.value = true;
+    return true;
+  }
+  if (ctrl.text.isNotEmpty && context.mounted) {
+    showToast('设置密码错误');
+  }
+  return false;
+}
+
 // to-do: web not implemented
 Future<void> shouldBeBlocked(RxBool block, WhetherUseRemoteBlock? use) async {
   if (use != null && !await use()) {

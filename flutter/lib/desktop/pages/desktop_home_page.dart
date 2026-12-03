@@ -56,6 +56,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   final RxBool _blockLeftTop = false.obs;
   final RxBool _blockLeftBottom = false.obs;
   final RxBool _blockWebSwitch = false.obs;
+  final RxBool _webEnabled = false.obs;
+  final RxBool _webViewOnly = false.obs;
 
   final GlobalKey _childKey = GlobalKey();
 
@@ -280,7 +282,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     final textColor = Theme.of(context).textTheme.titleLarge?.color;
     RxBool hover = false.obs;
     return InkWell(
-      onTap: DesktopTabPage.onAddSetting,
+      onTap: () => DesktopTabPage.onAddSetting(),
       child: Tooltip(
         message: translate('Settings'),
         child: Obx(
@@ -503,7 +505,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         children: [
           Container(
             width: 2,
-            height: 74,
+            height: 96,
             decoration: const BoxDecoration(color: MyTheme.accent),
           ).marginOnly(top: 5),
           Expanded(
@@ -573,10 +575,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                     block: _blockWebSwitch,
                     mask: false,
                     use: canBeBlocked,
-                    child: Row(
+                    child: Obx(() => Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         SizedBox(
-                          height: 30,
+                          height: 26,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -590,23 +593,20 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                 width: 34,
                                 height: 20,
                                 child: Switch(
-                                  value: bind.mainGetOptionSync(
-                                          key: 'enable-web-avi') !=
-                                      'N',
+                                  value: _webEnabled.value,
                                   onChanged: (value) async {
                                     await bind.mainSetOption(
                                         key: 'enable-web-avi',
                                         value: value ? 'Y' : 'N');
-                                    setState(() {});
+                                    _webEnabled.value = value;
                                   },
                                 ),
                               ),
                             ],
                           ),
                         ),
-                        const SizedBox(width: 12),
                         SizedBox(
-                          height: 30,
+                          height: 26,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -620,14 +620,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                 width: 34,
                                 height: 20,
                                 child: Switch(
-                                  value: bind.mainGetOptionSync(
-                                          key: 'enable-web-view-only') ==
-                                      'Y',
+                                  value: _webViewOnly.value,
                                   onChanged: (value) async {
                                     await bind.mainSetOption(
                                         key: 'enable-web-view-only',
                                         value: value ? 'Y' : 'N');
-                                    setState(() {});
+                                    _webViewOnly.value = value;
                                   },
                                 ),
                               ),
@@ -635,7 +633,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                           ),
                         ),
                       ],
-                    ),
+                    )),
                   ),
                 ],
               ),
@@ -1292,6 +1290,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   void initState() {
     super.initState();
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
+      // Keep the home Web toggles in sync with changes made in Settings.
+      _webEnabled.value = bind.mainGetOptionSync(key: 'enable-web-avi') != 'N';
+      _webViewOnly.value =
+          bind.mainGetOptionSync(key: 'enable-web-view-only') == 'Y';
       await gFFI.serverModel.fetchID();
       final error = await bind.mainGetError();
       if (systemError != error) {

@@ -1375,9 +1375,19 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               _OptionCheckBox(
                   context, 'Enable privacy mode', kOptionEnablePrivacyMode,
                   enabled: enabled, fakeValue: fakeValue),
-            _OptionCheckBox(context, 'Enable remote configuration modification',
+            _OptionCheckBox(
+                context, 'Enable remote configuration modification',
                 kOptionAllowRemoteConfigModification,
-                enabled: enabled, fakeValue: fakeValue),
+                enabled: enabled,
+                fakeValue: fakeValue, update: (v) async {
+              if (v &&
+                  bind.mainGetOptionSync(key: kSettingsUnlockPasswordOption)
+                      .trim()
+                      .isEmpty) {
+                await showSetSettingsUnlockPasswordDialog(context);
+                setState(() {});
+              }
+            }),
           ],
         ),
       ]);

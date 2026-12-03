@@ -18,8 +18,15 @@ class DesktopTabPage extends StatefulWidget {
   @override
   State<DesktopTabPage> createState() => _DesktopTabPageState();
 
-  static void onAddSetting(
-      {SettingsTabKey initialPage = SettingsTabKey.general}) {
+  static Future<void> onAddSetting(
+      {SettingsTabKey initialPage = SettingsTabKey.general}) async {
+    // All settings entry points funnel through here. While a remote session is
+    // connected, require the settings-unlock password before opening settings.
+    if (stateGlobal.videoConnCount > 0 &&
+        !stateGlobal.settingsUnlockedByPassword.value) {
+      final ctx = Get.context;
+      if (ctx == null || !await verifySettingsUnlockPassword(ctx)) return;
+    }
     try {
       DesktopTabController tabController = Get.find<DesktopTabController>();
       tabController.add(TabInfo(
@@ -101,7 +108,7 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
                 child: ActionIcon(
                   message: 'Settings',
                   icon: IconFont.menu,
-                  onTap: DesktopTabPage.onAddSetting,
+                  onTap: () => DesktopTabPage.onAddSetting(),
                   isClose: false,
                 ),
               ),

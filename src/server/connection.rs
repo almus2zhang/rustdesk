@@ -2040,8 +2040,29 @@ impl Connection {
                 if self.display_idx != *display_service::PRIMARY_DISPLAY_IDX {
                     let target_idx = self.display_idx;
                     self.display_idx = *display_service::PRIMARY_DISPLAY_IDX;
-                    log::info!("Initial auto-switch to secondary display index {} for peer {}", target_idx, self.lr.my_id);
-                    self.switch_display_to(target_idx, s.clone());
+                    // The remembered display may no longer exist (e.g. a virtual
+                    // monitor was removed). Guard against subscribing to a
+                    // non-existent display, which would leave the controller
+                    // stuck with no video frames.
+                    let target_idx = match scrap::Display::all() {
+                        Ok(displays) if target_idx < displays.len() => target_idx,
+                        Ok(displays) => {
+                            log::warn!(
+                                "Remembered display {} out of range (len={}) for peer {}, staying on primary",
+                                target_idx, displays.len(), self.lr.my_id);
+                            *display_service::PRIMARY_DISPLAY_IDX
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "Failed to list displays for peer {}: {}, staying on primary",
+                                self.lr.my_id, e);
+                            *display_service::PRIMARY_DISPLAY_IDX
+                        }
+                    };
+                    if target_idx != *display_service::PRIMARY_DISPLAY_IDX {
+                        log::info!("Initial auto-switch to secondary display index {} for peer {}", target_idx, self.lr.my_id);
+                        self.switch_display_to(target_idx, s.clone());
+                    }
                 }
             }
         }
@@ -4403,7 +4424,17 @@ impl Connection {
     }
 
     async fn handle_switch_display(&mut self, s: SwitchDisplay) {
-        let display_idx = s.display as usize;
+        let mut display_idx = s.display as usize;
+        if let Ok(displays) = scrap::Display::all() {
+            if !displays.is_empty() && display_idx >= displays.len() {
+                log::warn!(
+                    "Requested display {} out of range (len={}), falling back to 0",
+                    display_idx,
+                    displays.len()
+                );
+                display_idx = 0;
+            }
+        }
         #[cfg(windows)]
         if crate::usb_display::is_usb_display_active() {
             // Remember whether the next secondary-display session should land
