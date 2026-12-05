@@ -32,6 +32,7 @@ import android.media.MediaFormat
 import android.net.wifi.WifiManager
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import com.hjq.permissions.XXPermissions
@@ -451,6 +452,41 @@ class MainActivity : FlutterActivity() {
         flutterMethodChannel.setMethodCallHandler { call, result ->
             // make sure result will be invoked, otherwise flutter will await forever
             when (call.method) {
+                "open_file" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val file = java.io.File(path)
+                        val uri = FileProvider.getUriForFile(
+                            activity,
+                            "${activity.packageName}.fileprovider",
+                            file
+                        )
+                        val mime = when (file.extension.lowercase()) {
+                            "pdf" -> "application/pdf"
+                            "txt", "log", "md" -> "text/plain"
+                            "jpg", "jpeg" -> "image/jpeg"
+                            "png" -> "image/png"
+                            "mp4" -> "video/mp4"
+                            "mp3" -> "audio/mpeg"
+                            "zip" -> "application/zip"
+                            else -> "*/*"
+                        }
+                        val intent = Intent(Intent.ACTION_VIEW)
+                        intent.setDataAndType(uri, mime)
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        activity.startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        Log.e(logTag, "open_file failed: ${e.message}")
+                        result.success(false)
+                    }
+                    return@setMethodCallHandler
+                }
                 "start_direct_surface" -> {
                     val width = (call.argument<Int>("width") ?: 1920).coerceAtLeast(1)
                     val height = (call.argument<Int>("height") ?: 1080).coerceAtLeast(1)

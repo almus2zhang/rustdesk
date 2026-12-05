@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -11,9 +12,11 @@ import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
+import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter_svg/svg.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
@@ -111,6 +114,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   Timer? _timer;
+  Worker? _pushedFileWorker;
   // 单程序模式下定时拉取程序列表：服务器侧会把"未变化"的请求直接丢弃，
   // 所以轮询几乎不产生流量，新启动的程序也能自动出现在底部。
   Timer? _appListRefreshTimer;
@@ -903,6 +907,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
     });
     super.initState();
+    _pushedFileWorker = ever(
+        gFFI.fileModel.lastPushedFilePath, (path) {
+      if (path.isEmpty || !mounted) return;
+      _showOpenBubble(path.toString());
+    });
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -1013,6 +1022,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     _resetLeftAnchorState();
+    _pushedFileWorker?.dispose();
     _displaysSubscription?.cancel();
     _piIsSetSubscription?.cancel();
     _textCursorSubscription?.cancel();
@@ -1782,7 +1792,48 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             if (mounted) setState(() {});
           },
         ),
-      // 7. More Actions
+      // 7. File transfer status (only when files are being pushed to us)
+      Obx(() {
+        final hasTransfer = gFFI.fileModel.jobController.jobTable.any(
+            (j) => j.isRemoteToLocal &&
+                (j.state == JobState.inProgress || j.state == JobState.done));
+        if (!hasTransfer) return const SizedBox.shrink();
+        final active = gFFI.fileModel.jobController.jobTable.firstWhere(
+            (j) => j.state == JobState.inProgress && j.isRemoteToLocal,
+            orElse: () => gFFI.fileModel.jobController.jobTable.first);
+        final speed = active.speed > 0 ? readableFileSize(active.speed) + '/s' : '';
+        return Stack(
+          alignment: Alignment.center,
+          children: [
+            buildBtn(
+              icon: SizedBox(
+                width: 30,
+                height: 30,
+                child: CircularProgressIndicator(
+                  value: active.percent.clamp(0.0, 1.0),
+                  backgroundColor: Colors.white24,
+                  valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                  strokeWidth: 3,
+                ),
+              ),
+              tooltip: '文件传输',
+              onPressed: () => _showFileTransferSheet(),
+            ),
+            IgnorePointer(
+              child: Text(
+                speed.isEmpty ? active.percentText : speed,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 7.5,
+                    fontWeight: FontWeight.bold),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        );
+      }),
+      // 8. More Actions
       buildBtn(
         icon: const Icon(Icons.more_vert, color: Colors.white, size: 20),
         tooltip: translate('Actions'),
@@ -2673,8 +2724,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   ? const Icon(Icons.expand_more, color: Colors.white, size: 24)
                   : (_showBar.value
                       ? const Icon(Icons.close, color: Colors.white, size: 24)
-                      : _buildHamburgerIcon(
-                          gFFI.qualityMonitorModel.isFastCap.value)),
+                      : _buildCollapsedFabIcon()),
             ),
           ),
         ));
@@ -4155,6 +4205,243 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return pi.displays[cur].isVirtualDisplayResolution;
     }
     return false;
+  }
+
+  Future<void> _openReceivedFile(String filePath) async {
+    try {
+      if (isAndroid) {
+        final ok = await gFFI.invokeMethod('open_file', {'path': filePath});
+        if (ok != true) showToast('无法打开该文件: $filePath');
+        return;
+      }
+      final uri = Uri.file(filePath);
+      if (!await canLaunchUrl(uri)) {
+        showToast('无法打开该文件: $filePath');
+        return;
+      }
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (e) {
+      showToast('打开文件失败: $e');
+    }
+  }
+
+  void _showOpenBubble(String filePath) {
+    final overlayState = globalKey.currentState?.overlay;
+    if (overlayState == null) return;
+    final name = filePath.split(Platform.pathSeparator).last;
+    late final OverlayEntry entry;
+    entry = OverlayEntry(builder: (ctx) {
+      return Align(
+        alignment: const Alignment(0.0, 0.75),
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.black87,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 200),
+                  child: Text(
+                    '已接收 $name',
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () {
+                    entry.remove();
+                    _openReceivedFile(filePath);
+                  },
+                  child: const Text(
+                    '打开',
+                    style: TextStyle(color: Color(0xFF64B5F6)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    });
+    overlayState.insert(entry);
+    Future.delayed(const Duration(seconds: 3), () {
+      try {
+        entry.remove();
+      } catch (_) {}
+    });
+  }
+
+  void _showFileTransferSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.6,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                '文件传输',
+                style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Theme.of(ctx).colorScheme.onSurface),
+              ),
+            ),
+            Expanded(
+              child: Obx(() {
+                final jobs = gFFI.fileModel.jobController.jobTable
+                    .where((j) => j.isRemoteToLocal)
+                    .toList();
+                if (jobs.isEmpty) {
+                  return const Center(child: Text('暂无传输任务'));
+                }
+                return ListView.builder(
+                  itemCount: jobs.length,
+                  itemBuilder: (context, index) {
+                    final job = jobs[index];
+                    final speed = job.speed > 0
+                        ? readableFileSize(job.speed) + '/s'
+                        : '';
+                    final canOpen =
+                        job.state == JobState.done && job.to.isNotEmpty;
+                    return ListTile(
+                      dense: true,
+                      leading: Icon(
+                        job.state == JobState.done
+                            ? Icons.check_circle
+                            : Icons.file_download,
+                        color: job.state == JobState.done
+                            ? Colors.green
+                            : MyTheme.accent,
+                        size: 20,
+                      ),
+                      title: Text(
+                        job.fileName.isNotEmpty ? job.fileName : job.jobName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SizedBox(height: 2),
+                          LinearProgressIndicator(
+                            value: job.percent.clamp(0.0, 1.0),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${job.percentText}  ${job.getStatus()}  $speed',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 10, color: Colors.grey),
+                          ),
+                        ],
+                      ),
+                      trailing: canOpen
+                          ? IconButton(
+                              icon: const Icon(Icons.open_in_new, size: 18),
+                              tooltip: '打开',
+                              onPressed: () => _openReceivedFile(job.to),
+                            )
+                          : null,
+                    );
+                  },
+                );
+              }),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCollapsedFabIcon() {
+    return Obx(() {
+      final jobs = gFFI.fileModel.jobController.jobTable.toList();
+      JobProgress? active;
+      for (final j in jobs) {
+        if (j.state == JobState.inProgress && j.isRemoteToLocal) {
+          active = j;
+          break;
+        }
+      }
+      if (active == null) {
+        return _buildHamburgerIcon(gFFI.qualityMonitorModel.isFastCap.value);
+      }
+      final doneCount = jobs
+          .where((j) => j.isRemoteToLocal && j.state == JobState.done)
+          .length;
+      final speed = active.speed > 0
+          ? readableFileSize(active.speed) + '/s'
+          : '';
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          SizedBox(
+            width: 40,
+            height: 40,
+            child: CircularProgressIndicator(
+              value: active.percent.clamp(0.0, 1.0),
+              backgroundColor: Colors.white24,
+              valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+              strokeWidth: 3.5,
+            ),
+          ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                active.percentText,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold),
+              ),
+              if (speed.isNotEmpty)
+                Text(
+                  speed,
+                  style: const TextStyle(color: Colors.white, fontSize: 7.5),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
+          ),
+          if (doneCount > 0)
+            Positioned(
+              right: 0,
+              top: 0,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                decoration: const BoxDecoration(
+                  color: Color(0xFF00E676),
+                  shape: BoxShape.circle,
+                ),
+                constraints:
+                    const BoxConstraints(minWidth: 16, minHeight: 16),
+                child: Text(
+                  '$doneCount',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+        ],
+      );
+    });
   }
 
   Widget _buildHamburgerIcon(bool isVdd) {

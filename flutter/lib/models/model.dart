@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -477,6 +478,12 @@ class FfiModel with ChangeNotifier {
               final pushedName =
                   parent.target?.fileModel.pushedDownloadJobs.remove(pushedId);
               if (pushedName != null) {
+                final destDir = isAndroid
+                    ? '/storage/emulated/0/Download/RustDesk'
+                    : ['${await bind.mainGetHomeDir()}', 'Download', 'RustDesk']
+                        .join(Platform.pathSeparator);
+                parent.target?.fileModel.lastPushedFilePath.value =
+                    '$destDir${Platform.pathSeparator}$pushedName';
                 showToast('已保存到 Download/RustDesk/$pushedName');
               }
             }

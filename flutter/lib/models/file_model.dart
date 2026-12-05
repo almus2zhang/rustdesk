@@ -62,6 +62,8 @@ class FileModel {
   SessionID get sessionId => getSessionID();
   late final FileDialogEventLoop evtLoop;
   final Map<int, String> pushedDownloadJobs = {};
+  /// Most recently received file path, used to offer a quick "Open" bubble.
+  final RxString lastPushedFilePath = ''.obs;
 
   FileModel(this.parent) {
     getSessionID = () => parent.target!.sessionId;
@@ -150,11 +152,16 @@ class FileModel {
         ..size = size;
       final jobId = jobController.addTransferJob(entry, true);
       pushedDownloadJobs[jobId] = name;
+      final localPath = path.join(destDir, name);
+      final jobIdx = jobController.getJob(jobId);
+      if (jobIdx >= 0 && jobController.jobTable.length > jobIdx) {
+        jobController.jobTable[jobIdx].to = localPath;
+      }
       bind.sessionSendFiles(
         sessionId: sessionId,
         actId: jobId,
         path: remotePath,
-        to: path.join(destDir, name),
+        to: localPath,
         fileNum: 0,
         includeHidden: false,
         isRemote: true,
