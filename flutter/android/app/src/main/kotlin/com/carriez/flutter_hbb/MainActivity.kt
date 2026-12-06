@@ -80,6 +80,7 @@ class MainActivity : FlutterActivity() {
         val rdClipboardManager: RdClipboardManager?
             get() = _rdClipboardManager;
         var pendingUsbAttachMap: Map<String, String>? = null
+        var pendingShareFiles: List<String>? = null
     }
 
     private val channelTag = "mChannel"
@@ -240,6 +241,13 @@ class MainActivity : FlutterActivity() {
                 flutterMethodChannel?.invokeMethod("on_usb_accessory_attached", map)
             }
         }
+        pendingShareFiles?.let {
+            val files = it
+            pendingShareFiles = null
+            activity.runOnUiThread {
+                flutterMethodChannel?.invokeMethod("on_share_files", files)
+            }
+        }
         thread {
             try {
                 setCodecInfo()
@@ -374,6 +382,7 @@ class MainActivity : FlutterActivity() {
             FFI.setClipboardManager(_rdClipboardManager!!)
         }
         handleUsbIntent(intent)
+        handleShareIntent(intent)
         val filter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
         registerReceiver(usbReceiver, filter)
     }
@@ -382,6 +391,77 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleUsbIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun copyUriToShareCache(uri: android.net.Uri): String? {
+        return try {
+            val dir = File(cacheDir, "share_incoming")
+            if (!dir.exists()) dir.mkdirs()
+            var fileName: String? = null
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) fileName = cursor.getString(idx)
+                }
+            }
+            if (fileName.isNullOrBlank()) {
+                fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "shared_${System.currentTimeMillis()}"
+            }
+            val safeName = fileName!!.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            val destFile = File(dir, safeName)
+            contentResolver.openInputStream(uri)?.use { input ->
+                destFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            destFile.absolutePath
+        } catch (e: Exception) {
+            Log.e(logTag, "copyUriToShareCache failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        thread {
+            val paths = mutableListOf<String>()
+            if (action == Intent.ACTION_SEND) {
+                val uri = intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+                if (uri != null) {
+                    copyUriToShareCache(uri)?.let { paths.add(it) }
+                } else {
+                    val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    if (!text.isNullOrEmpty()) {
+                        try {
+                            val dir = File(cacheDir, "share_incoming")
+                            if (!dir.exists()) dir.mkdirs()
+                            val txtFile = File(dir, "shared_${System.currentTimeMillis()}.txt")
+                            txtFile.writeText(text)
+                            paths.add(txtFile.absolutePath)
+                        } catch (e: Exception) {
+                            Log.e(logTag, "write shared text failed: ${e.message}")
+                        }
+                    }
+                }
+            } else {
+                val uris = intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+                uris?.forEach { uri ->
+                    copyUriToShareCache(uri)?.let { paths.add(it) }
+                }
+            }
+            if (paths.isNotEmpty()) {
+                if (flutterMethodChannel != null) {
+                    activity.runOnUiThread {
+                        flutterMethodChannel?.invokeMethod("on_share_files", paths)
+                    }
+                } else {
+                    pendingShareFiles = paths
+                }
+            }
+        }
     }
 
     private fun handleUsbIntent(intent: Intent?) {
@@ -515,6 +595,12 @@ class MainActivity : FlutterActivity() {
                     val map = pendingUsbAttachMap
                     pendingUsbAttachMap = null
                     result.success(map)
+                    return@setMethodCallHandler
+                }
+                "check_share_files" -> {
+                    val files = pendingShareFiles
+                    pendingShareFiles = null
+                    result.success(files)
                     return@setMethodCallHandler
                 }
                 "get_screen_metrics" -> {

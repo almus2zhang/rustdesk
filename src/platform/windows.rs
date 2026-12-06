@@ -6019,6 +6019,52 @@ pub fn stage_send_files_if_needed(paths: Vec<String>) -> Vec<String> {
     out
 }
 
+pub fn get_clipboard_file_paths() -> Vec<String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::ptr::null_mut;
+    use winapi::um::shellapi::{DragQueryFileW, HDROP};
+    use winapi::um::winuser::{CloseClipboard, GetClipboardData, OpenClipboard, CF_HDROP};
+
+    let mut paths = Vec::new();
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return paths;
+        }
+        let handle = GetClipboardData(CF_HDROP);
+        if !handle.is_null() {
+            let hdrop = handle as HDROP;
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, null_mut(), 0);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, null_mut(), 0);
+                if len > 0 {
+                    let mut buf = vec![0u16; (len as usize) + 1];
+                    let copied = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1);
+                    if copied > 0 {
+                        let s = OsString::from_wide(&buf[..copied as usize])
+                            .to_string_lossy()
+                            .to_string();
+                        if !s.is_empty() {
+                            paths.push(s);
+                        }
+                    }
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    paths
+}
+
+pub fn get_share_cache_dir() -> std::path::PathBuf {
+    let base = dirs::document_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Users\Public\Documents"));
+    let dir = base.join("RustDesk").join("ShareCache");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -663,6 +663,18 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     self.cm.voice_call_closed(self.conn_id, reason.as_str());
                                 }
                                 #[cfg(target_os = "windows")]
+                                Data::FetchClipboardFiles { conn_id } => {
+                                    let paths = crate::platform::get_clipboard_file_paths();
+                                    if !paths.is_empty() {
+                                        let paths = crate::platform::stage_send_files_if_needed(paths);
+                                        tokio::spawn(async move {
+                                            hbb_common::allow_err!(
+                                                crate::ipc::send_files_to_clients(Some(conn_id), paths).await
+                                            );
+                                        });
+                                    }
+                                }
+                                #[cfg(target_os = "windows")]
                                 Data::ClipboardNonFile(_) => {
                                     match crate::clipboard::check_clipboard_cm() {
                                         Ok(multi_clipoards) => {
@@ -950,6 +962,18 @@ pub async fn start_listen<T: InvokeUiCM>(
             Some(Data::CloseVoiceCall(reason)) => {
                 cm.voice_call_closed(current_id, reason.as_str());
             }
+            #[cfg(target_os = "windows")]
+            Some(Data::FetchClipboardFiles { conn_id }) => {
+                let paths = crate::platform::get_clipboard_file_paths();
+                if !paths.is_empty() {
+                    let paths = crate::platform::stage_send_files_if_needed(paths);
+                    tokio::spawn(async move {
+                        hbb_common::allow_err!(
+                            crate::ipc::send_files_to_clients(Some(conn_id), paths).await
+                        );
+                    });
+                }
+            }
             None => {
                 break;
             }
@@ -1003,6 +1027,30 @@ async fn handle_fs(
             total_size,
             conn_id,
         } => {
+            let path = if let Some(rel) = path
+                .strip_prefix("__RUSTDESK_SHARE_CACHE__/")
+                .or_else(|| path.strip_prefix("__RUSTDESK_SHARE_CACHE__\\"))
+            {
+                let rel_name = PathBuf::from(rel)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "shared_file".to_string());
+                #[cfg(target_os = "windows")]
+                let cache_dir = crate::platform::get_share_cache_dir();
+                #[cfg(not(target_os = "windows"))]
+                let cache_dir = {
+                    let d = dirs::document_dir()
+                        .or_else(dirs::home_dir)
+                        .unwrap_or_else(std::env::temp_dir)
+                        .join("RustDesk")
+                        .join("ShareCache");
+                    let _ = std::fs::create_dir_all(&d);
+                    d
+                };
+                cache_dir.join(rel_name).to_string_lossy().to_string()
+            } else {
+                path
+            };
             // Convert files to FileEntry
             let file_entries: Vec<FileEntry> = files
                 .drain(..)

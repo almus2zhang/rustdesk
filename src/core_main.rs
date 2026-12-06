@@ -409,20 +409,22 @@ pub fn core_main() -> Option<Vec<String>> {
         } else if args[0] == "--send-to-client" {
             #[cfg(target_os = "windows")]
             if args.len() > 1 {
-                let paths: Vec<String> = args[1..].to_vec();
-                match crate::ipc::list_send_file_clients() {
-                    Ok(clients) => {
-                        if let Some(conn_id) = crate::platform::select_send_file_client(&clients) {
-                            let paths = crate::platform::stage_send_files_if_needed(paths);
-                            hbb_common::allow_err!(crate::ipc::send_files_to_clients(
-                                Some(conn_id),
-                                paths
-                            ));
+                let paths = collect_windows_send_to_client_batch(args[1..].to_vec());
+                if !paths.is_empty() {
+                    match crate::ipc::list_send_file_clients() {
+                        Ok(clients) => {
+                            if let Some(conn_id) = crate::platform::select_send_file_client(&clients) {
+                                let paths = crate::platform::stage_send_files_if_needed(paths);
+                                hbb_common::allow_err!(crate::ipc::send_files_to_clients(
+                                    Some(conn_id),
+                                    paths
+                                ));
+                            }
                         }
-                    }
-                    Err(err) => {
-                        log::error!("Failed to list send file clients: {}", err);
-                        crate::platform::message_box("无法连接到 RustDesk 服务，请确认 RustDesk 正在运行");
+                        Err(err) => {
+                            log::error!("Failed to list send file clients: {}", err);
+                            crate::platform::message_box("无法连接到 RustDesk 服务，请确认 RustDesk 正在运行");
+                        }
                     }
                 }
             }
@@ -951,4 +953,87 @@ fn is_root() -> bool {
 fn is_quick_support_exe(exe: &str) -> bool {
     let exe = exe.to_lowercase();
     exe.contains("-qs-") || exe.contains("-qs.exe") || exe.contains("_qs.exe")
+}
+
+#[cfg(target_os = "windows")]
+fn collect_windows_send_to_client_batch(paths: Vec<String>) -> Vec<String> {
+    use std::io::{Read, Write};
+    if paths.is_empty() {
+        return paths;
+    }
+    let tmp_dir = std::env::temp_dir();
+    let lock_path = tmp_dir.join("rustdesk_send_batch.lock");
+    let batch_path = tmp_dir.join("rustdesk_send_batch.txt");
+
+    let acquire_lock = || {
+        for _ in 0..100 {
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                return Some(f);
+            }
+            if let Ok(meta) = std::fs::metadata(&lock_path) {
+                if let Ok(modified) = meta.modified() {
+                    if modified.elapsed().unwrap_or_default() > std::time::Duration::from_secs(5) {
+                        let _ = std::fs::remove_file(&lock_path);
+                        continue;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        None
+    };
+
+    let _lock = acquire_lock();
+    let stale_batch = std::fs::metadata(&batch_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|t| t.elapsed().unwrap_or_default() > std::time::Duration::from_secs(5))
+        .unwrap_or(false);
+    if stale_batch {
+        let _ = std::fs::remove_file(&batch_path);
+    }
+    let is_leader = !batch_path.exists();
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&batch_path)
+    {
+        for p in &paths {
+            let _ = writeln!(f, "{}", p);
+        }
+    }
+    drop(_lock);
+    let _ = std::fs::remove_file(&lock_path);
+
+    if !is_leader {
+        return Vec::new();
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let _lock2 = acquire_lock();
+    let mut content = String::new();
+    if let Ok(mut f) = std::fs::File::open(&batch_path) {
+        let _ = f.read_to_string(&mut content);
+    }
+    let _ = std::fs::remove_file(&batch_path);
+    drop(_lock2);
+    let _ = std::fs::remove_file(&lock_path);
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.is_empty() {
+        paths
+    } else {
+        out
+    }
 }

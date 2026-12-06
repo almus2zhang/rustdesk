@@ -1040,9 +1040,12 @@ impl Connection {
                                     conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), log)));
                                 }
                             }
-                            Err(err) =>  {
-                                conn.on_close(&err.to_string(), false).await;
-                                break;
+                            Err(err) => {
+                                log::error!("server handle_read_jobs error (keeping session alive): {}", err);
+                                for job in conn.read_jobs.drain(..) {
+                                    conn.send(fs::new_error(job.id(), err.to_string(), job.file_num())).await;
+                                }
+                                conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                             }
                         }
                     } else {
@@ -3279,6 +3282,12 @@ impl Connection {
                                 }
                             }
                             Some(file_action::Union::Send(s)) => {
+                                if s.path == "__RUSTDESK_CLIPBOARD_FILES__" {
+                                    self.send_to_cm(ipc::Data::FetchClipboardFiles {
+                                        conn_id: self.inner.id(),
+                                    });
+                                    return true;
+                                }
                                 // server to client
                                 let id = s.id;
                                 let path = s.path.clone();
@@ -5652,7 +5661,7 @@ impl Connection {
         job.is_remote = true;
         job.conn_id = self.inner.id();
         self.read_jobs.push(job);
-        self.file_timer = crate::rustdesk_interval(time::interval(MILLI1));
+        self.file_timer = crate::rustdesk_interval(time::interval(Duration::from_millis(5)));
         let audit_path = if job_type == fs::JobType::Printer {
             "Remote print".to_owned()
         } else {

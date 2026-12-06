@@ -210,6 +210,53 @@ class FileModel {
     }
   }
 
+  void fetchSelectedClipboardFiles() {
+    bind.sessionSendFiles(
+      sessionId: sessionId,
+      actId: 0,
+      path: '__RUSTDESK_CLIPBOARD_FILES__',
+      to: '',
+      fileNum: 0,
+      includeHidden: false,
+      isRemote: true,
+      isDir: false,
+    );
+  }
+
+  Future<void> sendLocalFilesToShareCache(List<String> paths) async {
+    if (isWeb || paths.isEmpty) return;
+    for (final p in paths) {
+      final f = File(p);
+      if (!await f.exists()) continue;
+      final name = path.basename(p);
+      final size = await f.length();
+      final destPath = '__RUSTDESK_SHARE_CACHE__/$name';
+      final entry = Entry()
+        ..path = p
+        ..name = name
+        ..entryType = 0
+        ..size = size;
+      final jobId = jobController.addTransferJob(entry, false);
+      final jobIdx = jobController.getJob(jobId);
+      if (jobIdx >= 0 && jobController.jobTable.length > jobIdx) {
+        jobController.jobTable[jobIdx]
+          ..remote = p
+          ..to = destPath
+          ..fileCount = 1;
+      }
+      bind.sessionSendFiles(
+        sessionId: sessionId,
+        actId: jobId,
+        path: p,
+        to: destPath,
+        fileNum: 0,
+        includeHidden: false,
+        isRemote: false,
+        isDir: false,
+      );
+    }
+  }
+
   void receiveFileDir(Map<String, dynamic> evt) {
     if (evt['is_local'] == "false") {
       // init remote home, the remote connection will send one dir event when established. TODO opt

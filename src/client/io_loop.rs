@@ -270,10 +270,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                             if !self.read_jobs.is_empty() {
                                 if let Err(err) = fs::handle_read_jobs(&mut self.read_jobs, &mut peer).await {
-                                    self.handler.msgbox("error", "Connection Error", &err.to_string(), "");
-                                    break;
+                                    log::error!("handle_read_jobs error (keeping session alive): {}", err);
+                                    for job in self.read_jobs.drain(..) {
+                                        self.handler.job_error(job.id(), err.to_string(), job.file_num());
+                                    }
+                                    self.timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
+                                } else {
+                                    self.update_jobs_status();
                                 }
-                                self.update_jobs_status();
                             } else {
                                 self.timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                             }
@@ -646,7 +650,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                             let total_size = job.total_size();
                             self.read_jobs.push(job);
-                            self.timer = crate::rustdesk_interval(time::interval(MILLI1));
+                            self.timer = crate::rustdesk_interval(time::interval(Duration::from_millis(5)));
                             allow_err!(
                                 peer.send(&fs::new_receive(id, to, file_num, files, total_size))
                                     .await
@@ -707,7 +711,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             );
                             job.is_last_job = true;
                             self.read_jobs.push(job);
-                            self.timer = crate::rustdesk_interval(time::interval(MILLI1));
+                            self.timer = crate::rustdesk_interval(time::interval(Duration::from_millis(5)));
                         }
                     }
                 }
@@ -1032,7 +1036,7 @@ impl<T: InvokeUiSession> Remote<T> {
 
     fn update_jobs_status(&mut self) {
         let elapsed = self.last_update_jobs_status.0.elapsed().as_millis() as i32;
-        if elapsed >= 1000 {
+        if elapsed >= 250 {
             for job in self.read_jobs.iter() {
                 Self::update_job_status(
                     job,

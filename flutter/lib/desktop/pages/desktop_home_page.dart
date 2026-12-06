@@ -235,15 +235,52 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          translate("ID"),
-                          style: TextStyle(
-                              fontSize: 14,
-                              color: Theme.of(context)
-                                  .textTheme
-                                  .titleLarge
-                                  ?.color
-                                  ?.withOpacity(0.5)),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              translate("ID"),
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  color: Theme.of(context)
+                                      .textTheme
+                                      .titleLarge
+                                      ?.color
+                                      ?.withOpacity(0.5)),
+                            ),
+                            const SizedBox(width: 4),
+                            Tooltip(
+                              message: '打开接收缓存文件夹',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () async {
+                                  final dir = await bind.mainGetCommon(
+                                      key: 'share-cache-dir');
+                                  if (dir.isNotEmpty) {
+                                    if (Platform.isWindows) {
+                                      await Process.run('explorer', [dir]);
+                                    } else if (Platform.isMacOS) {
+                                      await Process.run('open', [dir]);
+                                    } else if (Platform.isLinux) {
+                                      await Process.run('xdg-open', [dir]);
+                                    }
+                                  }
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.all(2),
+                                  child: Icon(
+                                    Icons.folder_open_outlined,
+                                    size: 16,
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .titleLarge
+                                        ?.color
+                                        ?.withOpacity(0.6),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ).marginOnly(top: 5),
                         buildPopupMenu(context)
                       ],

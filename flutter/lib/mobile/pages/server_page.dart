@@ -1034,11 +1034,77 @@ void showUsbDisplayDialog(dynamic arguments) {
   }
 }
 
+void handleIncomingShareFiles(dynamic arguments) {
+  if (arguments is! List) return;
+  final paths =
+      arguments.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+  if (paths.isEmpty) return;
+  final activeFFI = RemotePage.activeSessionFFI;
+  if (activeFFI != null && activeFFI.ffiModel.permissions['file'] != false) {
+    activeFFI.fileModel.sendLocalFilesToShareCache(paths);
+    showToast('正在发送 ${paths.length} 个分享文件到当前连接缓存文件夹');
+    return;
+  }
+  final ctx = globalKey.currentContext;
+  if (ctx == null) {
+    RemotePage.pendingShareFiles = paths;
+    return;
+  }
+  final peers = gFFI.peersModel.peers.toList();
+  if (peers.isEmpty) {
+    showToast('暂无已保存的连接，请先建立连接后再分享');
+    return;
+  }
+  showDialog(
+    context: ctx,
+    builder: (dCtx) => AlertDialog(
+      title: const Text('选择接收分享的连接'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: peers.length,
+          itemBuilder: (c, i) {
+            final peer = peers[i];
+            final title = peer.alias.isNotEmpty
+                ? '${peer.alias} (${peer.id})'
+                : (peer.hostname.isNotEmpty
+                    ? '${peer.hostname} (${peer.id})'
+                    : peer.id);
+            return ListTile(
+              leading: const Icon(Icons.computer),
+              title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text('发送 ${paths.length} 个文件到缓存文件夹'),
+              onTap: () {
+                Navigator.of(dCtx).pop();
+                RemotePage.pendingSharePeerId = peer.id;
+                RemotePage.pendingShareFiles = paths;
+                connect(ctx, peer.id);
+              },
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dCtx).pop(),
+          child: Text(translate('Cancel')),
+        ),
+      ],
+    ),
+  );
+}
+
 void androidChannelInit() {
   gFFI.setMethodCallHandler((method, arguments) {
     debugPrint("flutter got android msg,$method,$arguments");
     try {
       switch (method) {
+        case "on_share_files":
+          {
+            handleIncomingShareFiles(arguments);
+            break;
+          }
         case "on_usb_accessory_attached":
           {
             showUsbDisplayDialog(arguments);
@@ -1116,6 +1182,14 @@ void androidChannelInit() {
       }
     } catch (e) {
       debugPrint("check_usb_accessory error: $e");
+    }
+    try {
+      final shareFiles = await gFFI.invokeMethod("check_share_files");
+      if (shareFiles != null) {
+        handleIncomingShareFiles(shareFiles);
+      }
+    } catch (e) {
+      debugPrint("check_share_files error: $e");
     }
   });
 }

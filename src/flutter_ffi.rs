@@ -2989,6 +2989,21 @@ pub fn main_get_common(key: String) -> String {
         }
         #[cfg(not(windows))]
         return "[]".to_owned();
+    } else if key == "share-cache-dir" {
+        #[cfg(target_os = "windows")]
+        return crate::platform::get_share_cache_dir()
+            .to_string_lossy()
+            .to_string();
+        #[cfg(not(target_os = "windows"))]
+        {
+            let dir = dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(std::env::temp_dir)
+                .join("RustDesk")
+                .join("ShareCache");
+            let _ = std::fs::create_dir_all(&dir);
+            return dir.to_string_lossy().to_string();
+        }
     } else if key == "audio-output-devices" {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         return serde_json::to_string(&ui_interface::get_sound_outputs())

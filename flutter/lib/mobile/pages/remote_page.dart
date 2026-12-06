@@ -53,6 +53,10 @@ final RxString _keyboardDismissMode = 'any'.obs;
 final RxInt _keyboardPopupDelayMs = 200.obs;
 
 class RemotePage extends StatefulWidget {
+  static FFI? activeSessionFFI;
+  static List<String> pendingShareFiles = [];
+  static String? pendingSharePeerId;
+
   RemotePage(
       {Key? key,
       required this.id,
@@ -837,7 +841,32 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void initState() {
+    RemotePage.activeSessionFFI = gFFI;
     _showBar.value = false;
+    Timer.periodic(const Duration(milliseconds: 500), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (RemotePage.pendingShareFiles.isEmpty) {
+        if (gFFI.ffiModel.permissions.isNotEmpty) {
+          t.cancel();
+        }
+        return;
+      }
+      if (gFFI.ffiModel.permissions.isNotEmpty &&
+          (RemotePage.pendingSharePeerId == null ||
+              RemotePage.pendingSharePeerId == widget.id)) {
+        final files = List<String>.from(RemotePage.pendingShareFiles);
+        RemotePage.pendingShareFiles.clear();
+        RemotePage.pendingSharePeerId = null;
+        t.cancel();
+        if (gFFI.ffiModel.permissions['file'] != false) {
+          gFFI.fileModel.sendLocalFilesToShareCache(files);
+          showToast('正在发送 ${files.length} 个分享文件到被控端缓存文件夹');
+        }
+      }
+    });
     _appListRefreshTimer =
         Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted) return;
@@ -1037,6 +1066,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _pendingTapTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     // https://github.com/flutter/flutter/issues/64935
+  @override
+  void dispose() {
+    if (identical(RemotePage.activeSessionFFI, gFFI)) {
+      RemotePage.activeSessionFFI = null;
+    }
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
@@ -2586,7 +2620,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               final pos = _anchorSelectionMenuPos.value;
               if (pos == null) return const SizedBox.shrink();
               final isZh = localeName.startsWith('zh');
-              const double estWidth = 248.0;
+              final canFetch = gFFI.ffiModel.permissions['file'] != false;
+              final double estWidth = canFetch ? 308.0 : 248.0;
               final double left = pos.dx - estWidth / 2;
               final double clampedLeft = left.clamp(
                 12.0,
@@ -2684,6 +2719,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           },
                           color: Colors.redAccent.shade100,
                         ),
+                        if (canFetch)
+                          buildActionBtn(
+                            Icons.download_rounded,
+                            isZh ? '取回' : 'Fetch',
+                            () {
+                              _dismissAnchorSelectionMenu();
+                              _sendCtrlKey('VK_C');
+                              Future.delayed(const Duration(milliseconds: 300),
+                                  () {
+                                if (mounted) {
+                                  gFFI.fileModel.fetchSelectedClipboardFiles();
+                                }
+                              });
+                            },
+                            color: Colors.lightBlueAccent.shade100,
+                          ),
                         InkWell(
                           borderRadius: BorderRadius.circular(10),
                           onTap: _dismissAnchorSelectionMenu,
