@@ -1042,7 +1042,8 @@ impl Connection {
                             }
                             Err(err) => {
                                 log::error!("server handle_read_jobs error (keeping session alive): {}", err);
-                                for job in conn.read_jobs.drain(..) {
+                                let failed_jobs: Vec<_> = conn.read_jobs.drain(..).collect();
+                                for job in failed_jobs {
                                     conn.send(fs::new_error(job.id(), err.to_string(), job.file_num())).await;
                                 }
                                 conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));

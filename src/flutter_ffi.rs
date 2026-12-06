@@ -2996,9 +2996,7 @@ pub fn main_get_common(key: String) -> String {
             .to_string();
         #[cfg(not(target_os = "windows"))]
         {
-            let dir = dirs::document_dir()
-                .or_else(dirs::home_dir)
-                .unwrap_or_else(std::env::temp_dir)
+            let dir = hbb_common::config::Config::get_home()
                 .join("RustDesk")
                 .join("ShareCache");
             let _ = std::fs::create_dir_all(&dir);

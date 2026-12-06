@@ -1039,9 +1039,7 @@ async fn handle_fs(
                 let cache_dir = crate::platform::get_share_cache_dir();
                 #[cfg(not(target_os = "windows"))]
                 let cache_dir = {
-                    let d = dirs::document_dir()
-                        .or_else(dirs::home_dir)
-                        .unwrap_or_else(std::env::temp_dir)
+                    let d = hbb_common::config::Config::get_home()
                         .join("RustDesk")
                         .join("ShareCache");
                     let _ = std::fs::create_dir_all(&d);

@@ -6057,10 +6057,10 @@ pub fn get_clipboard_file_paths() -> Vec<String> {
 }
 
 pub fn get_share_cache_dir() -> std::path::PathBuf {
-    let base = dirs::document_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Users\Public\Documents"));
-    let dir = base.join("RustDesk").join("ShareCache");
+    let base = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Users\Public"));
+    let dir = base.join("Documents").join("RustDesk").join("ShareCache");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
