@@ -8,6 +8,7 @@ package com.carriez.flutter_hbb
  */
 
 import ffi.FFI
+import java.io.File
 
 import android.content.ComponentName
 import android.content.Context
