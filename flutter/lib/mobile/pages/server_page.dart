@@ -1050,7 +1050,7 @@ void handleIncomingShareFiles(dynamic arguments) {
     RemotePage.pendingShareFiles = paths;
     return;
   }
-  final peers = gFFI.peersModel.peers.toList();
+  final peers = gFFI.recentPeersModel.peers.toList();
   if (peers.isEmpty) {
     showToast('暂无已保存的连接，请先建立连接后再分享');
     return;
