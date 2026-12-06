@@ -196,7 +196,6 @@ class FileModel {
         isRemote: false,
         isDir: false,
       );
-      showToast('正在发送 $name → 被控端');
     }
   }
 

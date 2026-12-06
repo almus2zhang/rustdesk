@@ -3198,6 +3198,7 @@ impl Connection {
                             }
                             Some(file_action::Union::SendConfirm(_))
                             | Some(file_action::Union::Cancel(_))
+                            | Some(file_action::Union::Receive(_))
                                 if self.file =>
                             {
                                 handle_fa = true;

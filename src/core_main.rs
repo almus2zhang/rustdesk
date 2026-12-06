@@ -438,7 +438,13 @@ pub fn core_main() -> Option<Vec<String>> {
         } else if args[0] == "--get-from-client" {
             #[cfg(target_os = "windows")]
             if args.len() > 1 {
-                let dest_dir = args[1].clone();
+                let mut dest_dir = args[1].trim().to_string();
+                if dest_dir.ends_with('"') {
+                    dest_dir.pop();
+                    if !dest_dir.ends_with('\\') {
+                        dest_dir.push('\\');
+                    }
+                }
                 match crate::ipc::list_send_file_clients() {
                     Ok(clients) => {
                         if let Some(conn_id) = crate::platform::select_send_file_client(&clients) {

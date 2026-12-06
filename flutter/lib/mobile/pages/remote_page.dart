@@ -1795,21 +1795,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             if (mounted) setState(() {});
           },
         ),
-      // 7. File transfer status (only when files are being pushed to us)
+      // 7. File transfer status (both incoming from peer and outgoing get-from-client transfers)
       Obx(() {
-        final remoteJobs = gFFI.fileModel.jobController.jobTable
+        final transferJobs = gFFI.fileModel.jobController.jobTable
             .where((j) =>
-                j.isRemoteToLocal &&
+                (j.isRemoteToLocal || j.type == JobType.transfer) &&
                 (j.state == JobState.inProgress || j.state == JobState.done))
             .toList();
-        if (remoteJobs.isEmpty) {
+        if (transferJobs.isEmpty) {
           _transferAllDoneAt = null;
           _transferHideTimer?.cancel();
           _transferHideTimer = null;
           return const SizedBox.shrink();
         }
         final activeJobs =
-            remoteJobs.where((j) => j.state == JobState.inProgress).toList();
+            transferJobs.where((j) => j.state == JobState.inProgress).toList();
         double totalPercent;
         double totalSpeed = 0;
         if (activeJobs.isNotEmpty) {
@@ -1842,6 +1842,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         final speedText =
             totalSpeed > 0 ? '${readableFileSize(totalSpeed)}/s' : '';
         final percentText = '${(totalPercent * 100).toStringAsFixed(0)}%';
+        final badgeCount =
+            activeJobs.isNotEmpty ? activeJobs.length : transferJobs.length;
         return Stack(
           alignment: Alignment.center,
           children: [
@@ -1870,6 +1872,31 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            if (badgeCount > 1)
+              Positioned(
+                right: 2,
+                top: 2,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 4, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: MyTheme.accent,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    constraints: const BoxConstraints(minWidth: 15),
+                    child: Text(
+                      badgeCount > 99 ? '99+' : '$badgeCount',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 9,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         );
       }),
@@ -4449,7 +4476,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             Expanded(
               child: Obx(() {
                 final jobs = gFFI.fileModel.jobController.jobTable
-                    .where((j) => j.isRemoteToLocal)
+                    .where((j) =>
+                        j.isRemoteToLocal || j.type == JobType.transfer)
                     .toList()
                     .reversed
                     .toList();
@@ -4463,8 +4491,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     final speed = job.speed > 0
                         ? readableFileSize(job.speed) + '/s'
                         : '';
-                    final canOpen =
-                        job.state == JobState.done && job.to.isNotEmpty;
+                    final canOpen = job.isRemoteToLocal &&
+                        job.state == JobState.done &&
+                        job.to.isNotEmpty;
+                    final dirLabel = job.isRemoteToLocal ? '接收' : '发送';
                     final pct = job.state == JobState.done
                         ? 1.0
                         : job.percent.clamp(0.0, 1.0);
@@ -4477,7 +4507,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       leading: canOpen
                           ? _buildFileThumbOrIcon(job.to, size: 36)
                           : Icon(
-                              Icons.file_download,
+                              job.isRemoteToLocal
+                                  ? Icons.file_download
+                                  : Icons.file_upload,
                               color: MyTheme.accent,
                               size: 20,
                             ),
@@ -4494,7 +4526,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           LinearProgressIndicator(value: pct),
                           const SizedBox(height: 3),
                           Text(
-                            '$pctText  ${job.getStatus()}  $speed',
+                            '$dirLabel  $pctText  ${job.getStatus()}  $speed',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(

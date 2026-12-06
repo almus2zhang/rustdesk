@@ -5794,17 +5794,21 @@ pub fn register_get_from_client_context_menu() {
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     let menu_label = "从 RustDesk 客户端获取文件";
     let icon_val = format!("{},0", exe_path);
-    let cmd_val = format!("\"{}\" --get-from-client \"%1\"", exe_path);
+    let cmd_dir = format!("\"{}\" --get-from-client \"%1\"", exe_path);
+    let cmd_bg = format!("\"{}\" --get-from-client \"%V\"", exe_path);
 
-    for base in [
-        r"Software\Classes\Directory\shell\GetFromRustDesk",
-        r"Software\Classes\Directory\Background\shell\GetFromRustDesk",
+    for (base, cmd_val) in [
+        (r"Software\Classes\Directory\shell\GetFromRustDesk", &cmd_dir),
+        (
+            r"Software\Classes\Directory\Background\shell\GetFromRustDesk",
+            &cmd_bg,
+        ),
     ] {
         if let Ok((key, _)) = hkcu.create_subkey(base) {
             let _ = key.set_value("", &menu_label);
             let _ = key.set_value("Icon", &icon_val);
             if let Ok((cmd_key, _)) = key.create_subkey("command") {
-                let _ = cmd_key.set_value("", &cmd_val);
+                let _ = cmd_key.set_value("", cmd_val);
             }
         }
     }
