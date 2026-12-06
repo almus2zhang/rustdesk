@@ -1132,10 +1132,12 @@ async fn handle(data: Data, stream: &mut Connection) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Data::SendFilesToClient((conn_id, paths)) => {
             crate::server::Connection::send_files_to_client(conn_id, paths);
+            allow_err!(stream.send(&Data::SendFilesToClient((conn_id, Vec::new()))).await);
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Data::GetFromClient((conn_id, dest_dir)) => {
             crate::server::Connection::request_get_from_client(conn_id, dest_dir);
+            allow_err!(stream.send(&Data::GetFromClient((conn_id, String::new()))).await);
         }
         _ => {}
     };
@@ -1157,6 +1159,7 @@ pub async fn list_send_file_clients() -> ResultType<Vec<(i32, String, String, St
 pub async fn send_files_to_clients(conn_id: Option<i32>, paths: Vec<String>) -> ResultType<()> {
     let mut c = connect(1000, "").await?;
     c.send(&Data::SendFilesToClient((conn_id, paths))).await?;
+    let _ = c.next_timeout(1000).await;
     Ok(())
 }
 
@@ -1165,6 +1168,7 @@ pub async fn send_files_to_clients(conn_id: Option<i32>, paths: Vec<String>) -> 
 pub async fn get_from_client(conn_id: Option<i32>, dest_dir: String) -> ResultType<()> {
     let mut c = connect(1000, "").await?;
     c.send(&Data::GetFromClient((conn_id, dest_dir))).await?;
+    let _ = c.next_timeout(1000).await;
     Ok(())
 }
 

@@ -5777,6 +5777,11 @@ impl Connection {
     }
 
     pub fn send_files_to_client(conn_id: Option<i32>, paths: Vec<String>) {
+        log::info!(
+            "send_files_to_client: conn_id={:?}, count={}",
+            conn_id,
+            paths.len()
+        );
         let _ = SEND_FILES_TO_CLIENTS_TX.send((conn_id, paths));
     }
 

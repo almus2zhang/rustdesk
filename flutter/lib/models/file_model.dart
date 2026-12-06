@@ -167,7 +167,6 @@ class FileModel {
         isRemote: true,
         isDir: isDir,
       );
-      showToast('正在接收 $name → Download/RustDesk');
     }
   }
 

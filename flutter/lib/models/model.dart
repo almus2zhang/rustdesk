@@ -484,7 +484,6 @@ class FfiModel with ChangeNotifier {
                         .join(Platform.pathSeparator);
                 parent.target?.fileModel.lastPushedFilePath.value =
                     '$destDir${Platform.pathSeparator}$pushedName';
-                showToast('已保存到 Download/RustDesk/$pushedName');
               }
             }
         if (refresh == true) {

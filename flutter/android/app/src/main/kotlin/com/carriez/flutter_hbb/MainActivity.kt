@@ -467,12 +467,20 @@ class MainActivity : FlutterActivity() {
                         )
                         val mime = when (file.extension.lowercase()) {
                             "pdf" -> "application/pdf"
-                            "txt", "log", "md" -> "text/plain"
+                            "txt", "log", "md", "csv", "json" -> "text/plain"
                             "jpg", "jpeg" -> "image/jpeg"
                             "png" -> "image/png"
-                            "mp4" -> "video/mp4"
-                            "mp3" -> "audio/mpeg"
-                            "zip" -> "application/zip"
+                            "gif" -> "image/gif"
+                            "webp" -> "image/webp"
+                            "bmp" -> "image/bmp"
+                            "heic", "heif" -> "image/heic"
+                            "mp4", "mkv", "mov", "avi" -> "video/*"
+                            "mp3", "wav", "flac", "aac", "m4a" -> "audio/*"
+                            "zip", "rar", "7z" -> "application/zip"
+                            "doc", "docx" -> "application/msword"
+                            "xls", "xlsx" -> "application/vnd.ms-excel"
+                            "ppt", "pptx" -> "application/vnd.ms-powerpoint"
+                            "apk" -> "application/vnd.android.package-archive"
                             else -> "*/*"
                         }
                         val intent = Intent(Intent.ACTION_VIEW)

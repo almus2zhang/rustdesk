@@ -737,6 +737,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final Map<String, MemoryImage> _appIconMemoryCache = {};
   StreamSubscription? _textCursorSubscription;
   Timer? _textCursorPopupTimer;
+  DateTime? _transferAllDoneAt;
+  Timer? _transferHideTimer;
 
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
@@ -1043,6 +1045,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       await gFFI.invokeMethod("stop_service");
     }
     _timer?.cancel();
+    _transferHideTimer?.cancel();
     _appListRefreshTimer?.cancel();
     _collapseLongPressTimer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
@@ -1794,14 +1797,51 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ),
       // 7. File transfer status (only when files are being pushed to us)
       Obx(() {
-        final hasTransfer = gFFI.fileModel.jobController.jobTable.any(
-            (j) => j.isRemoteToLocal &&
-                (j.state == JobState.inProgress || j.state == JobState.done));
-        if (!hasTransfer) return const SizedBox.shrink();
-        final active = gFFI.fileModel.jobController.jobTable.firstWhere(
-            (j) => j.state == JobState.inProgress && j.isRemoteToLocal,
-            orElse: () => gFFI.fileModel.jobController.jobTable.first);
-        final speed = active.speed > 0 ? readableFileSize(active.speed) + '/s' : '';
+        final remoteJobs = gFFI.fileModel.jobController.jobTable
+            .where((j) =>
+                j.isRemoteToLocal &&
+                (j.state == JobState.inProgress || j.state == JobState.done))
+            .toList();
+        if (remoteJobs.isEmpty) {
+          _transferAllDoneAt = null;
+          _transferHideTimer?.cancel();
+          _transferHideTimer = null;
+          return const SizedBox.shrink();
+        }
+        final activeJobs =
+            remoteJobs.where((j) => j.state == JobState.inProgress).toList();
+        double totalPercent;
+        double totalSpeed = 0;
+        if (activeJobs.isNotEmpty) {
+          _transferAllDoneAt = null;
+          _transferHideTimer?.cancel();
+          _transferHideTimer = null;
+          int totalBytes = 0;
+          int doneBytes = 0;
+          for (final j in activeJobs) {
+            totalBytes += j.totalSize;
+            doneBytes += j.finishedSize;
+            totalSpeed += j.speed;
+          }
+          totalPercent = totalBytes > 0
+              ? (doneBytes.toDouble() / totalBytes).clamp(0.0, 1.0)
+              : activeJobs.last.percent.clamp(0.0, 1.0);
+        } else {
+          totalPercent = 1.0;
+          if (_transferAllDoneAt == null) {
+            _transferAllDoneAt = DateTime.now();
+            _transferHideTimer?.cancel();
+            _transferHideTimer = Timer(const Duration(minutes: 5), () {
+              if (mounted) setState(() {});
+            });
+          } else if (DateTime.now().difference(_transferAllDoneAt!) >=
+              const Duration(minutes: 5)) {
+            return const SizedBox.shrink();
+          }
+        }
+        final speedText =
+            totalSpeed > 0 ? '${readableFileSize(totalSpeed)}/s' : '';
+        final percentText = '${(totalPercent * 100).toStringAsFixed(0)}%';
         return Stack(
           alignment: Alignment.center,
           children: [
@@ -1810,7 +1850,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 width: 30,
                 height: 30,
                 child: CircularProgressIndicator(
-                  value: active.percent.clamp(0.0, 1.0),
+                  value: totalPercent,
                   backgroundColor: Colors.white24,
                   valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
                   strokeWidth: 3,
@@ -1821,7 +1861,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ),
             IgnorePointer(
               child: Text(
-                speed.isEmpty ? active.percentText : speed,
+                speedText.isEmpty ? percentText : speedText,
                 style: const TextStyle(
                     color: Colors.white,
                     fontSize: 7.5,
@@ -4225,57 +4265,166 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  Widget _buildFileThumbOrIcon(String filePath, {double size = 44}) {
+    final lower = filePath.toLowerCase();
+    final isImg = lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.bmp') ||
+        lower.endsWith('.heic') ||
+        lower.endsWith('.heif');
+    IconData fallbackIcon = Icons.insert_drive_file;
+    Color iconColor = MyTheme.accent;
+    if (isImg) {
+      fallbackIcon = Icons.image;
+      iconColor = Colors.lightBlueAccent;
+    } else if (lower.endsWith('.mp4') ||
+        lower.endsWith('.mkv') ||
+        lower.endsWith('.mov') ||
+        lower.endsWith('.avi')) {
+      fallbackIcon = Icons.movie;
+      iconColor = Colors.purpleAccent;
+    } else if (lower.endsWith('.mp3') ||
+        lower.endsWith('.wav') ||
+        lower.endsWith('.flac') ||
+        lower.endsWith('.m4a')) {
+      fallbackIcon = Icons.audiotrack;
+      iconColor = Colors.orangeAccent;
+    } else if (lower.endsWith('.pdf')) {
+      fallbackIcon = Icons.picture_as_pdf;
+      iconColor = Colors.redAccent;
+    } else if (lower.endsWith('.apk')) {
+      fallbackIcon = Icons.android;
+      iconColor = Colors.greenAccent;
+    } else if (lower.endsWith('.zip') ||
+        lower.endsWith('.rar') ||
+        lower.endsWith('.7z')) {
+      fallbackIcon = Icons.folder_zip;
+      iconColor = Colors.amber;
+    }
+
+    if (isImg && filePath.isNotEmpty) {
+      final f = File(filePath);
+      if (f.existsSync()) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.file(
+            f,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            cacheWidth: (size * 3).toInt(),
+            errorBuilder: (_, __, ___) => Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                color: iconColor.withOpacity(0.18),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(fallbackIcon, color: iconColor, size: size * 0.55),
+            ),
+          ),
+        );
+      }
+    }
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: iconColor.withOpacity(0.18),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(fallbackIcon, color: iconColor, size: size * 0.55),
+    );
+  }
+
   void _showOpenBubble(String filePath) {
     final overlayState = globalKey.currentState?.overlay;
     if (overlayState == null) return;
     final name = filePath.split(Platform.pathSeparator).last;
     late final OverlayEntry entry;
+    bool removed = false;
+    void dismiss() {
+      if (removed) return;
+      removed = true;
+      try {
+        entry.remove();
+      } catch (_) {}
+    }
+
     entry = OverlayEntry(builder: (ctx) {
       return Align(
-        alignment: const Alignment(0.0, 0.75),
+        alignment: const Alignment(0.88, 0.72),
         child: Material(
           color: Colors.transparent,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.black87,
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 200),
-                  child: Text(
-                    '已接收 $name',
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () {
+              dismiss();
+              _openReceivedFile(filePath);
+            },
+            child: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.white24, width: 1),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Colors.black45,
+                    blurRadius: 10,
+                    offset: Offset(0, 4),
                   ),
-                ),
-                const SizedBox(width: 8),
-                TextButton(
-                  onPressed: () {
-                    entry.remove();
-                    _openReceivedFile(filePath);
-                  },
-                  child: const Text(
-                    '打开',
-                    style: TextStyle(color: Color(0xFF64B5F6)),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildFileThumbOrIcon(filePath, size: 44),
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 130),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          name,
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        const Text(
+                          '点击打开',
+                          style: TextStyle(
+                              color: Color(0xFF64B5F6), fontSize: 11),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 4),
+                  GestureDetector(
+                    onTap: dismiss,
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(Icons.close, color: Colors.white54, size: 16),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       );
     });
     overlayState.insert(entry);
-    Future.delayed(const Duration(seconds: 3), () {
-      try {
-        entry.remove();
-      } catch (_) {}
-    });
+    Future.delayed(const Duration(seconds: 10), dismiss);
   }
 
   void _showFileTransferSheet() {
@@ -4301,6 +4450,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               child: Obx(() {
                 final jobs = gFFI.fileModel.jobController.jobTable
                     .where((j) => j.isRemoteToLocal)
+                    .toList()
+                    .reversed
                     .toList();
                 if (jobs.isEmpty) {
                   return const Center(child: Text('暂无传输任务'));
@@ -4314,17 +4465,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         : '';
                     final canOpen =
                         job.state == JobState.done && job.to.isNotEmpty;
+                    final pct = job.state == JobState.done
+                        ? 1.0
+                        : job.percent.clamp(0.0, 1.0);
+                    final pctText = job.state == JobState.done
+                        ? '100%'
+                        : job.percentText;
                     return ListTile(
                       dense: true,
-                      leading: Icon(
-                        job.state == JobState.done
-                            ? Icons.check_circle
-                            : Icons.file_download,
-                        color: job.state == JobState.done
-                            ? Colors.green
-                            : MyTheme.accent,
-                        size: 20,
-                      ),
+                      onTap: canOpen ? () => _openReceivedFile(job.to) : null,
+                      leading: canOpen
+                          ? _buildFileThumbOrIcon(job.to, size: 36)
+                          : Icon(
+                              Icons.file_download,
+                              color: MyTheme.accent,
+                              size: 20,
+                            ),
                       title: Text(
                         job.fileName.isNotEmpty ? job.fileName : job.jobName,
                         maxLines: 1,
@@ -4335,12 +4491,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const SizedBox(height: 2),
-                          LinearProgressIndicator(
-                            value: job.percent.clamp(0.0, 1.0),
-                          ),
+                          LinearProgressIndicator(value: pct),
                           const SizedBox(height: 3),
                           Text(
-                            '${job.percentText}  ${job.getStatus()}  $speed',
+                            '$pctText  ${job.getStatus()}  $speed',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
