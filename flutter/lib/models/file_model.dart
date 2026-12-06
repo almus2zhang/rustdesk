@@ -155,7 +155,10 @@ class FileModel {
       final localPath = path.join(destDir, name);
       final jobIdx = jobController.getJob(jobId);
       if (jobIdx >= 0 && jobController.jobTable.length > jobIdx) {
-        jobController.jobTable[jobIdx].to = localPath;
+        jobController.jobTable[jobIdx]
+          ..remote = remotePath
+          ..to = localPath
+          ..fileCount = isDir ? 0 : 1;
       }
       bind.sessionSendFiles(
         sessionId: sessionId,
@@ -180,17 +183,25 @@ class FileModel {
     if (files.isEmpty) return;
     for (final f in files) {
       final name = f.name;
+      final destPath = PathUtil.join(destDir, name, true);
       final entry = Entry()
         ..path = f.path!
         ..name = name
         ..entryType = 0
         ..size = f.size;
       final jobId = jobController.addTransferJob(entry, false);
+      final jobIdx = jobController.getJob(jobId);
+      if (jobIdx >= 0 && jobController.jobTable.length > jobIdx) {
+        jobController.jobTable[jobIdx]
+          ..remote = f.path!
+          ..to = destPath
+          ..fileCount = 1;
+      }
       bind.sessionSendFiles(
         sessionId: sessionId,
         actId: jobId,
         path: f.path!,
-        to: PathUtil.join(destDir, name, true),
+        to: destPath,
         fileNum: 0,
         includeHidden: false,
         isRemote: false,
@@ -1027,6 +1038,46 @@ class JobController {
 
   JobController(this.getSessionID, this.getDialogManager);
 
+  static const Duration _transferStallTimeout = Duration(seconds: 30);
+  Timer? _stallCheckTimer;
+
+  void _ensureStallTimer() {
+    if (_stallCheckTimer != null) return;
+    _stallCheckTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      final now = DateTime.now();
+      bool hasActiveTransfer = false;
+      bool changed = false;
+      for (final job in jobTable) {
+        if (job.type == JobType.transfer && job.state == JobState.inProgress) {
+          if (now.difference(job.lastActivityAt) >= _transferStallTimeout) {
+            job.state = JobState.error;
+            job.err = '传输超时';
+            job.speed = 0;
+            job.recvJobRes = true;
+            bind.sessionCancelJob(sessionId: sessionId, actId: job.id);
+            changed = true;
+          } else {
+            hasActiveTransfer = true;
+          }
+        }
+      }
+      if (changed) {
+        jobTable.refresh();
+      }
+      if (!hasActiveTransfer) {
+        _stallCheckTimer?.cancel();
+        _stallCheckTimer = null;
+      }
+    });
+  }
+
+  void clearFailedTransferJobs() {
+    jobTable.removeWhere((j) =>
+        (j.isRemoteToLocal || j.type == JobType.transfer) &&
+        j.state == JobState.error);
+    jobTable.refresh();
+  }
+
   int getJob(int id) {
     return jobTable.indexWhere((element) => element.id == id);
   }
@@ -1041,7 +1092,9 @@ class JobController {
       ..totalSize = from.size
       ..state = JobState.inProgress
       ..id = jobID
-      ..isRemoteToLocal = isRemoteToLocal);
+      ..isRemoteToLocal = isRemoteToLocal
+      ..lastActivityAt = DateTime.now());
+    _ensureStallTimer();
     return jobID;
   }
 
@@ -1079,9 +1132,18 @@ class JobController {
       final jobIndex = getJob(id);
       if (jobIndex >= 0 && jobTable.length > jobIndex) {
         final job = jobTable[jobIndex];
-        job.fileNum = int.parse(evt['file_num']);
-        job.speed = double.parse(evt['speed']);
-        job.finishedSize = int.parse(evt['finished_size']);
+        if (job.state != JobState.inProgress) return;
+        final newFileNum = int.parse(evt['file_num']);
+        final newSpeed = double.parse(evt['speed']);
+        final newFinishedSize = double.parse(evt['finished_size']).toInt();
+        if (newFinishedSize > job.finishedSize ||
+            newFileNum > job.fileNum ||
+            newSpeed > 0) {
+          job.lastActivityAt = DateTime.now();
+        }
+        job.fileNum = newFileNum;
+        job.speed = newSpeed;
+        job.finishedSize = newFinishedSize;
         job.recvJobRes = true;
         jobTable.refresh();
       }
@@ -1264,13 +1326,48 @@ class JobController {
     }
   }
 
+  void pauseJob(int jobId) {
+    final jobIndex = getJob(jobId);
+    if (jobIndex != -1) {
+      final job = jobTable[jobIndex];
+      bind.sessionCancelJob(sessionId: sessionId, actId: job.id);
+      job.state = JobState.paused;
+      job.speed = 0;
+      jobTable.refresh();
+    }
+  }
+
+  void terminateJob(int jobId) {
+    bind.sessionCancelJob(sessionId: sessionId, actId: jobId);
+    jobTable.removeWhere((j) => j.id == jobId);
+    jobTable.refresh();
+  }
+
   void resumeJob(int jobId) {
     final jobIndex = getJob(jobId);
     if (jobIndex != -1) {
       final job = jobTable[jobIndex];
-      bind.sessionResumeJob(
-          sessionId: sessionId, actId: job.id, isRemote: job.isRemoteToLocal);
+      if (job.state == JobState.paused && job.to.isNotEmpty) {
+        final srcPath = job.isRemoteToLocal
+            ? (job.remote.isNotEmpty ? job.remote : job.jobName)
+            : job.jobName;
+        bind.sessionSendFiles(
+          sessionId: sessionId,
+          actId: job.id,
+          path: srcPath,
+          to: job.to,
+          fileNum: job.fileNum,
+          includeHidden: job.showHidden,
+          isRemote: job.isRemoteToLocal,
+          isDir: job.fileCount > 1,
+        );
+      } else {
+        bind.sessionResumeJob(
+            sessionId: sessionId, actId: job.id, isRemote: job.isRemoteToLocal);
+      }
       job.state = JobState.inProgress;
+      job.lastActivityAt = DateTime.now();
+      _ensureStallTimer();
       jobTable.refresh();
     } else {
       debugPrint("jobId $jobId is not exists");
@@ -1294,6 +1391,8 @@ class JobController {
   }
 
   void clear() {
+    _stallCheckTimer?.cancel();
+    _stallCheckTimer = null;
     jobTable.clear();
     jobResultListener.clear();
   }
@@ -1614,6 +1713,7 @@ class JobProgress {
   var showHidden = false;
   var err = "";
   int lastTransferredSize = 0;
+  DateTime lastActivityAt = DateTime.now();
 
   double get percent =>
       totalSize > 0 ? (finishedSize.toDouble() / totalSize) : 0.0;
@@ -1633,6 +1733,7 @@ class JobProgress {
     remote = "";
     to = "";
     err = "";
+    lastActivityAt = DateTime.now();
   }
 
   String display() {

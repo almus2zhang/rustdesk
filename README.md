@@ -86,6 +86,21 @@ For the lowest possible latency and smooth 120Hz/144Hz refresh rate when using y
 5. **Connect & Enjoy**:
    - Plug in your Android device via USB (or initiate a secondary display session). RustDesk will automatically detect, configure, and reuse the active VDD display at full 120FPS with hardware direct streaming!
 
+### Remote Microphone Injection with Virtual Audio Cable (VB-Cable)
+
+To forward your phone/client microphone to the remote Windows host as a real system microphone (for voice calls, meetings, games, or voice-to-text on the remote PC), install **VB-Cable (Virtual Audio Cable)** on the Windows host:
+
+1. **Download & Extract**: Download [VB-Cable Virtual Audio Device](https://vb-audio.com/Cable/) (`VBCABLE_Driver_PackXX.zip`) and extract it.
+2. **Install Driver**: Right-click `VBCABLE_Setup_x64.exe` and select **Run as Administrator**, click **Install Driver**, and reboot Windows if prompted.
+3. **Configure RustDesk Host**:
+   - Open RustDesk on the Windows host -> **Settings** -> **Audio**.
+   - Under **Remote Microphone / Virtual Audio Card**, keep **Auto-accept remote microphone** enabled.
+   - Set **Voice call output device** to **`CABLE Input (VB-Audio Virtual Cable)`**.
+4. **Select Virtual Microphone in Remote Apps**:
+   - In Windows apps on the host (WeChat, DingTalk, Zoom, OBS, etc.), choose **`CABLE Output (VB-Audio Virtual Cable)`** as the microphone input device.
+5. **One-Tap Mic on Client**:
+   - During a remote session, tap the **Mic** icon on the mobile or desktop toolbar. If the session was muted, RustDesk automatically unmutes and connects the microphone stream.
+
 ### Screenshots & Features Showcase
 
 #### 1. USB Secondary Display Auto Detection

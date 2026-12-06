@@ -466,6 +466,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         }
       }
     }
+    if (bind.sessionGetToggleOptionSync(
+        sessionId: gFFI.sessionId, arg: 'disable-audio')) {
+      await bind.sessionToggleOption(
+          sessionId: gFFI.sessionId, value: 'disable-audio');
+    }
     await bind.sessionRequestVoiceCall(sessionId: gFFI.sessionId);
   }
 
@@ -1797,19 +1802,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ),
       // 7. File transfer status (both incoming from peer and outgoing get-from-client transfers)
       Obx(() {
-        final transferJobs = gFFI.fileModel.jobController.jobTable
+        final allTransferJobs = gFFI.fileModel.jobController.jobTable
             .where((j) =>
                 (j.isRemoteToLocal || j.type == JobType.transfer) &&
-                (j.state == JobState.inProgress || j.state == JobState.done))
+                (j.state == JobState.inProgress ||
+                    j.state == JobState.paused ||
+                    j.state == JobState.done ||
+                    j.state == JobState.error))
             .toList();
-        if (transferJobs.isEmpty) {
+        if (allTransferJobs.isEmpty) {
           _transferAllDoneAt = null;
           _transferHideTimer?.cancel();
           _transferHideTimer = null;
           return const SizedBox.shrink();
         }
-        final activeJobs =
-            transferJobs.where((j) => j.state == JobState.inProgress).toList();
+        final activeJobs = allTransferJobs
+            .where((j) => j.state == JobState.inProgress)
+            .toList();
+        final pausedJobs =
+            allTransferJobs.where((j) => j.state == JobState.paused).toList();
+        final doneJobs =
+            allTransferJobs.where((j) => j.state == JobState.done).toList();
+        final errorJobs =
+            allTransferJobs.where((j) => j.state == JobState.error).toList();
         double totalPercent;
         double totalSpeed = 0;
         if (activeJobs.isNotEmpty) {
@@ -1826,6 +1841,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           totalPercent = totalBytes > 0
               ? (doneBytes.toDouble() / totalBytes).clamp(0.0, 1.0)
               : activeJobs.last.percent.clamp(0.0, 1.0);
+        } else if (pausedJobs.isNotEmpty) {
+          _transferAllDoneAt = null;
+          _transferHideTimer?.cancel();
+          _transferHideTimer = null;
+          totalPercent = pausedJobs.last.percent.clamp(0.0, 1.0);
+        } else if (errorJobs.isNotEmpty && doneJobs.isEmpty) {
+          _transferAllDoneAt = null;
+          _transferHideTimer?.cancel();
+          _transferHideTimer = null;
+          totalPercent = 0.0;
         } else {
           totalPercent = 1.0;
           if (_transferAllDoneAt == null) {
@@ -1835,15 +1860,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               if (mounted) setState(() {});
             });
           } else if (DateTime.now().difference(_transferAllDoneAt!) >=
-              const Duration(minutes: 5)) {
+                  const Duration(minutes: 5) &&
+              errorJobs.isEmpty) {
             return const SizedBox.shrink();
           }
         }
+        final hasError = errorJobs.isNotEmpty;
         final speedText =
             totalSpeed > 0 ? '${readableFileSize(totalSpeed)}/s' : '';
-        final percentText = '${(totalPercent * 100).toStringAsFixed(0)}%';
-        final badgeCount =
-            activeJobs.isNotEmpty ? activeJobs.length : transferJobs.length;
+        final percentText = hasError &&
+                activeJobs.isEmpty &&
+                pausedJobs.isEmpty &&
+                doneJobs.isEmpty
+            ? '超时'
+            : (activeJobs.isEmpty && pausedJobs.isNotEmpty
+                ? '已暂停'
+                : '${(totalPercent * 100).toStringAsFixed(0)}%');
+        final badgeCount = activeJobs.isNotEmpty
+            ? activeJobs.length
+            : (pausedJobs.isNotEmpty ? pausedJobs.length : doneJobs.length);
         return Stack(
           alignment: Alignment.center,
           children: [
@@ -1854,25 +1889,65 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 child: CircularProgressIndicator(
                   value: totalPercent,
                   backgroundColor: Colors.white24,
-                  valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    hasError && activeJobs.isEmpty
+                        ? Colors.redAccent
+                        : Colors.white,
+                  ),
                   strokeWidth: 3,
                 ),
               ),
-              tooltip: '文件传输',
-              onPressed: () => _showFileTransferSheet(),
+              tooltip: hasError ? '传输失败/超时，点击清除' : '文件传输',
+              onPressed: () {
+                if (hasError) {
+                  gFFI.fileModel.jobController.clearFailedTransferJobs();
+                  showToast('已清除超时/失败的传输任务');
+                  if (activeJobs.isEmpty && doneJobs.isEmpty) {
+                    return;
+                  }
+                }
+                _showFileTransferSheet();
+              },
             ),
             IgnorePointer(
               child: Text(
                 speedText.isEmpty ? percentText : speedText,
-                style: const TextStyle(
-                    color: Colors.white,
+                style: TextStyle(
+                    color: hasError && activeJobs.isEmpty && doneJobs.isEmpty
+                        ? Colors.redAccent
+                        : Colors.white,
                     fontSize: 7.5,
                     fontWeight: FontWeight.bold),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (badgeCount > 1)
+            if (hasError)
+              Positioned(
+                right: 2,
+                top: 2,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: Colors.red,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    constraints: const BoxConstraints(minWidth: 15),
+                    child: const Text(
+                      '!',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            else if (badgeCount > 1)
               Positioned(
                 right: 2,
                 top: 2,
@@ -4534,13 +4609,40 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           ),
                         ],
                       ),
-                      trailing: canOpen
-                          ? IconButton(
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (job.state == JobState.inProgress)
+                            IconButton(
+                              icon: const Icon(Icons.pause, size: 18),
+                              tooltip: '暂停',
+                              onPressed: () =>
+                                  gFFI.fileModel.jobController.pauseJob(job.id),
+                            )
+                          else if (job.state == JobState.paused)
+                            IconButton(
+                              icon: const Icon(Icons.play_arrow, size: 18),
+                              tooltip: '继续',
+                              onPressed: () => gFFI.fileModel.jobController
+                                  .resumeJob(job.id),
+                            ),
+                          if (job.state == JobState.inProgress ||
+                              job.state == JobState.paused ||
+                              job.state == JobState.error)
+                            IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              tooltip: '终止',
+                              onPressed: () => gFFI.fileModel.jobController
+                                  .terminateJob(job.id),
+                            ),
+                          if (canOpen)
+                            IconButton(
                               icon: const Icon(Icons.open_in_new, size: 18),
                               tooltip: '打开',
                               onPressed: () => _openReceivedFile(job.to),
-                            )
-                          : null,
+                            ),
+                        ],
+                      ),
                     );
                   },
                 );

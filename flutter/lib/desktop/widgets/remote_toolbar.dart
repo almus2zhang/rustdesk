@@ -2134,8 +2134,14 @@ class _ChatMenuState extends State<_ChatMenu> {
     return MenuButton(
       child: Text(translate('Voice call')),
       ffi: widget.ffi,
-      onPressed: () =>
-          bind.sessionRequestVoiceCall(sessionId: widget.ffi.sessionId),
+      onPressed: () async {
+        if (bind.sessionGetToggleOptionSync(
+            sessionId: widget.ffi.sessionId, arg: 'disable-audio')) {
+          await bind.sessionToggleOption(
+              sessionId: widget.ffi.sessionId, value: 'disable-audio');
+        }
+        bind.sessionRequestVoiceCall(sessionId: widget.ffi.sessionId);
+      },
     );
   }
 }
@@ -2174,10 +2180,15 @@ class _MicButton extends StatelessWidget {
         tooltip: tooltip,
         color: color,
         hoverColor: hoverColor,
-        onPressed: () {
+        onPressed: () async {
           if (isConnected || isWaiting) {
             bind.sessionCloseVoiceCall(sessionId: ffi.sessionId);
           } else {
+            if (bind.sessionGetToggleOptionSync(
+                sessionId: ffi.sessionId, arg: 'disable-audio')) {
+              await bind.sessionToggleOption(
+                  sessionId: ffi.sessionId, value: 'disable-audio');
+            }
             bind.sessionRequestVoiceCall(sessionId: ffi.sessionId);
           }
         },
