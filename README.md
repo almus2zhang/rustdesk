@@ -54,6 +54,13 @@ This modified edition integrates several core productivity enhancements based on
     - **2:1 Large UI**: Scaled up UI (e.g. 632x1400) for comfortable touch targets on smaller mobile displays, and **2800x2160** large canvas for single app mode.
   - Supports automatic orientation following (switching seamlessly between landscape and portrait while preserving the selected scale ratio) and dynamic runtime driver hot-reload via named pipe (`RELOAD_DRIVER`).
 - **DXGI Screen Duplication Robustness & UAC Elevation**: Completely resolves frame freeze caused by spurious `DXGI_ERROR_INVALID_CALL` / `Kind(InvalidData)`, with frame state tracking and auto-recreation of output duplication. Resolves VDD driver install permission error via automatic UAC elevation.
+- **Built-in Web Remote Desktop & `.avi` Disguised Tunnel (v1.4.6.11)**: Built-in Web remote desktop server on port `21120` (`/t/<sid>/live.avi` streaming + optional `avi:` HTTP disguised tunnel for native clients), featuring independent Web password + Email Key Auth + 2FA, anti-bot gate, trusted devices, IP geolocation access history, active client kick, CM approval prompt, view-only mode, audio streaming, and mobile trackpad/pinch-zoom gestures.
+- **Remote Microphone Injection & Settings Unlock Password (v1.4.6.11)**: Supports injecting client microphone audio to the remote Windows host via Virtual Audio Cable with unified desktop/mobile Mic toolbar toggles and auto-accept voice call; locks host settings during remote sessions unless unlocked with a preset settings password.
+- **Bidirectional Explorer File Transfer & Mobile Transfer Progress Badge (v1.4.6.11)**:
+  - **"发送到 RustDesk 客户端"** now supports mapped/network drives by staging files into a `ProgramData` cache before transfer.
+  - **"从 RustDesk 客户端获取文件"** works on both folder right-click and inside-folder background right-click (including drive roots), writing fetched files directly into the target directory.
+  - Mobile control bar unifies incoming & outgoing file transfer progress (with a multi-file count badge, 5-minute auto-hide after completion, and clickable file thumbnails on Android to open received files directly).
+- **iOS & macOS Build Support (v1.4.6.11)**: Fixed iOS Rust compilation issues and enabled unsigned `.ipa` artifact packaging alongside Intel & Apple Silicon macOS `.dmg` builds.
 
 ### Ultra-Low Latency Secondary Display with VDD (Virtual Display Driver)
 
