@@ -489,7 +489,7 @@ pub fn send_secondary_display_invite(target: &str) -> ResultType<()> {
     }
 
     let id = Config::get_id();
-    let hostname = crate::whoami_hostname();
+    let hostname = crate::hostname();
 
     let (mut target_ip, target_id) = if let Ok(ip) = target.parse::<IpAddr>() {
         (Some(ip), "".to_string())
@@ -519,11 +519,16 @@ pub fn send_secondary_display_invite(target: &str) -> ResultType<()> {
     #[cfg(target_os = "ios")]
     let platform = "".to_string();
 
+    #[cfg(not(target_os = "ios"))]
+    let username = crate::platform::get_active_username();
+    #[cfg(target_os = "ios")]
+    let username = "".to_string();
+
     let peer = PeerDiscovery {
         cmd: "invite_secondary_display".to_owned(),
         id,
         hostname,
-        username: crate::platform::get_active_username(),
+        username,
         platform,
         mac: target_id,
         ..Default::default()

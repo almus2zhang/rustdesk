@@ -101,35 +101,7 @@ pub fn get_last_server_perf_packed() -> i64 {
     SERVER_PERF_MS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub fn unpack_server_perf(packed: i64) -> Option<(String, Option<String>)> {
-    let magic = ((packed >> 48) & 0xffff) as u16;
-    if magic == 0x5046 {
-        let driver_id = ((packed >> 40) & 0xff) as u8;
-        let cap_t = (((packed >> 24) & 0xffff) as f64) / 10.0;
-        let conv_t = (((packed >> 12) & 0xfff) as f64) / 10.0;
-        let enc_t = ((packed & 0xfff) as f64) / 10.0;
-        let driver_name = match driver_id {
-            1 => Some("AMD".to_string()),
-            2 => Some("Meta VM".to_string()),
-            3 => Some("Gameviewer VDA".to_string()),
-            4 => Some("USB MMVD".to_string()),
-            5 => Some("VDD".to_string()),
-            6 => Some("NVIDIA".to_string()),
-            7 => Some("Intel".to_string()),
-            8 => Some("Honor VD".to_string()),
-            _ => None,
-        };
-        Some((format!("{:.1}/{:.1}/{:.1}", cap_t, conv_t, enc_t), driver_name))
-    } else if magic == 0x5045 {
-        // Backwards compatibility with previous version format (no driver_id, cap_t at bit 32)
-        let cap_t = (((packed >> 32) & 0xffff) as f64) / 10.0;
-        let conv_t = (((packed >> 16) & 0xffff) as f64) / 10.0;
-        let enc_t = ((packed & 0xffff) as f64) / 10.0;
-        Some((format!("{:.1}/{:.1}/{:.1}", cap_t, conv_t, enc_t), None))
-    } else {
-        None
-    }
-}
+pub use crate::common::unpack_server_perf;
 
 pub fn set_selected_window(hwnd: usize) {
     SELECTED_WINDOW.store(hwnd, std::sync::atomic::Ordering::SeqCst);
