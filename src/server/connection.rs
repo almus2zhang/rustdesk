@@ -679,38 +679,53 @@ impl Connection {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
                 Ok((target_conn_id, paths)) = rx_send_files.recv() => {
-                    if target_conn_id.map_or(true, |id| id == conn.inner.id())
-                        && conn.authorized
-                        && conn.file
-                        && conn.port_forward_socket.is_none()
-                    {
-                        let mut items = Vec::new();
-                        for p in paths {
-                            let path = std::path::Path::new(&p);
-                            if let Ok(meta) = std::fs::metadata(path) {
-                                let name = path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| p.clone());
-                                items.push(serde_json::json!({
-                                    "path": p,
-                                    "name": name,
-                                    "is_dir": meta.is_dir(),
-                                    "size": meta.len(),
-                                }));
+                    if target_conn_id.map_or(true, |id| id == conn.inner.id()) {
+                        log::info!(
+                            "rx_send_files conn #{}: authorized={}, file={}, port_forward={}, paths={:?}",
+                            conn.inner.id(),
+                            conn.authorized,
+                            conn.file,
+                            conn.port_forward_socket.is_some(),
+                            paths
+                        );
+                        if conn.authorized
+                            && conn.file
+                            && conn.port_forward_socket.is_none()
+                        {
+                            let mut items = Vec::new();
+                            for p in paths {
+                                let path = std::path::Path::new(&p);
+                                match std::fs::metadata(path) {
+                                    Ok(meta) => {
+                                        let name = path
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| p.clone());
+                                        items.push(serde_json::json!({
+                                            "path": p,
+                                            "name": name,
+                                            "is_dir": meta.is_dir(),
+                                            "size": meta.len(),
+                                        }));
+                                    }
+                                    Err(e) => {
+                                        log::warn!("rx_send_files metadata failed for {}: {}", p, e);
+                                    }
+                                }
                             }
-                        }
-                        if !items.is_empty() {
-                            let mut msg_out = Message::new();
-                            let res = MessageBox {
-                                msgtype: "send_files_to_client".to_owned(),
-                                title: "".to_owned(),
-                                text: serde_json::Value::Array(items).to_string(),
-                                link: "".to_owned(),
-                                ..Default::default()
-                            };
-                            msg_out.set_message_box(res);
-                            conn.send(msg_out).await;
+                            if !items.is_empty() {
+                                let mut msg_out = Message::new();
+                                let res = MessageBox {
+                                    msgtype: "send_files_to_client".to_owned(),
+                                    title: "".to_owned(),
+                                    text: serde_json::Value::Array(items).to_string(),
+                                    link: "".to_owned(),
+                                    ..Default::default()
+                                };
+                                msg_out.set_message_box(res);
+                                conn.send(msg_out).await;
+                                log::info!("rx_send_files conn #{}: sent send_files_to_client message", conn.inner.id());
+                            }
                         }
                     }
                 }
