@@ -413,6 +413,7 @@ pub fn core_main() -> Option<Vec<String>> {
                 match crate::ipc::list_send_file_clients() {
                     Ok(clients) => {
                         if let Some(conn_id) = crate::platform::select_send_file_client(&clients) {
+                            let paths = crate::platform::stage_send_files_if_needed(paths);
                             hbb_common::allow_err!(crate::ipc::send_files_to_clients(
                                 Some(conn_id),
                                 paths

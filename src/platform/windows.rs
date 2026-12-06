@@ -5918,6 +5918,103 @@ pub fn select_send_file_client(clients: &[(i32, String, String, String)]) -> Opt
     None
 }
 
+fn is_non_local_drive_path(p: &str) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use winapi::um::fileapi::GetDriveTypeW;
+    use winapi::um::winbase::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_REMOVABLE};
+
+    let trimmed = p.trim();
+    if trimmed.starts_with(r"\\") {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        let root = format!("{}:\\", bytes[0] as char);
+        let wide: Vec<u16> = OsStr::new(&root)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dtype = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        return dtype != DRIVE_FIXED && dtype != DRIVE_REMOVABLE && dtype != DRIVE_CDROM;
+    }
+    false
+}
+
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Stage files located on per-user mapped/network drives into a service-accessible
+/// local directory (`C:\ProgramData\RustDesk\send_cache`) so `--server` (`LocalService`)
+/// can read and transfer them to the remote client.
+pub fn stage_send_files_if_needed(paths: Vec<String>) -> Vec<String> {
+    let needs_stage = paths.iter().any(|p| is_non_local_drive_path(p));
+    if !needs_stage {
+        return paths;
+    }
+
+    let base = std::path::PathBuf::from(r"C:\ProgramData\RustDesk\send_cache");
+    if let Ok(entries) = std::fs::read_dir(&base) {
+        let cutoff = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(7200));
+        for entry in entries.flatten() {
+            if let (Some(cutoff_ts), Ok(meta)) = (cutoff, entry.metadata()) {
+                if let Ok(modified) = meta.modified() {
+                    if modified < cutoff_ts {
+                        let _ = std::fs::remove_dir_all(entry.path());
+                    }
+                }
+            }
+        }
+    }
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let stage_dir = base.join(format!("{}_{}", ts, std::process::id()));
+
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        if !is_non_local_drive_path(&p) {
+            out.push(p);
+            continue;
+        }
+        let src = std::path::Path::new(&p);
+        let Some(name) = src.file_name() else {
+            out.push(p);
+            continue;
+        };
+        let dst = stage_dir.join(name);
+        let copy_res = if src.is_dir() {
+            copy_dir_recursive(src, &dst)
+        } else {
+            std::fs::create_dir_all(&stage_dir)
+                .and_then(|_| std::fs::copy(src, &dst).map(|_| ()))
+        };
+        match copy_res {
+            Ok(()) => out.push(dst.to_string_lossy().to_string()),
+            Err(e) => {
+                log::warn!("stage_send_files_if_needed copy failed for {}: {}", p, e);
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
