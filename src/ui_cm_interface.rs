@@ -667,9 +667,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     let paths = crate::platform::get_clipboard_file_paths();
                                     if !paths.is_empty() {
                                         let paths = crate::platform::stage_send_files_if_needed(paths);
-                                        tokio::spawn(async move {
+                                        std::thread::spawn(move || {
                                             hbb_common::allow_err!(
-                                                crate::ipc::send_files_to_clients(Some(conn_id), paths).await
+                                                crate::ipc::send_files_to_clients(Some(conn_id), paths)
                                             );
                                         });
                                     }
@@ -967,9 +967,9 @@ pub async fn start_listen<T: InvokeUiCM>(
                 let paths = crate::platform::get_clipboard_file_paths();
                 if !paths.is_empty() {
                     let paths = crate::platform::stage_send_files_if_needed(paths);
-                    tokio::spawn(async move {
+                    std::thread::spawn(move || {
                         hbb_common::allow_err!(
-                            crate::ipc::send_files_to_clients(Some(conn_id), paths).await
+                            crate::ipc::send_files_to_clients(Some(conn_id), paths)
                         );
                     });
                 }
