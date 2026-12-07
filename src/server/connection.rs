@@ -4313,7 +4313,7 @@ impl Connection {
                 let req_w = if desk_w > 0 { (desk_w as u32 / 16) * 16 } else { 2800u32 };
                 let req_h = if desk_h > 0 { (desk_h as u32 / 16) * 16 } else { 2160u32 };
 
-                let (target_idx, switch_needed_here, rect_info) = {
+                let (target_idx, switch_needed_here, rect_info, target_dev_name, res_changed) = {
                     let mut displays = crate::server::display_service::try_get_displays().unwrap_or_default();
 
                     let mut v_display_idx = displays.iter().position(|d| {
@@ -4345,14 +4345,18 @@ impl Connection {
                     }
 
                     let t_idx = v_display_idx.unwrap_or(self.display_idx);
+                    let dev_name_opt = displays.get(t_idx).map(|d| d.name());
+                    let mut r_info = displays.get(t_idx).map(|d| (d.origin(), d.width() as i32, d.height() as i32));
+                    let sw_here = v_display_idx.is_some() && self.display_idx != t_idx;
+                    drop(displays);
 
+                    let mut did_change_res = false;
                     // 单程序模式下将虚拟屏调整为 2800x2160；物理屏不碰。
-                    if let Some(d) = displays.get(t_idx) {
-                        let dev_name = d.name();
-                        if crate::virtual_display_manager::is_any_virtual_display(&dev_name)
-                            || crate::usb_display::is_this_usb_display(&dev_name)
+                    if let Some(ref dev_name) = dev_name_opt {
+                        if crate::virtual_display_manager::is_any_virtual_display(dev_name)
+                            || crate::usb_display::is_this_usb_display(dev_name)
                         {
-                            let cur_res_opt = crate::platform::windows::current_resolution(&dev_name).ok();
+                            let cur_res_opt = crate::platform::windows::current_resolution(dev_name).ok();
                             let already_target = cur_res_opt
                                 .as_ref()
                                 .map(|r| r.width as u32 == req_w && r.height as u32 == req_h)
@@ -4362,7 +4366,7 @@ impl Connection {
                                     crate::usb_display::ensure_vdd_resolution(req_w, req_h).ok();
                                 }
                                 if let Some((best_w, best_h)) =
-                                    crate::usb_display::closest_resolution(&dev_name, req_w, req_h)
+                                    crate::usb_display::closest_resolution(dev_name, req_w, req_h)
                                 {
                                     if let Some(cur_res) = cur_res_opt {
                                         if cur_res.width != best_w as i32
@@ -4389,13 +4393,15 @@ impl Connection {
                                                 cur_res.height
                                             );
                                             crate::platform::change_resolution(
-                                                &dev_name, best_w, best_h,
+                                                dev_name, best_w, best_h,
                                             )
                                             .ok();
                                             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                                            displays =
+                                            let fresh =
                                                 crate::server::display_service::try_get_displays()
                                                     .unwrap_or_default();
+                                            r_info = fresh.get(t_idx).map(|d| (d.origin(), d.width() as i32, d.height() as i32));
+                                            did_change_res = true;
                                         }
                                     }
                                 }
@@ -4403,16 +4409,13 @@ impl Connection {
                         }
                     }
 
-                    let r_info = displays.get(t_idx).map(|d| (d.origin(), d.width() as i32, d.height() as i32));
-                    (t_idx, v_display_idx.is_some() && self.display_idx != t_idx, r_info)
+                    (t_idx, sw_here, r_info, dev_name_opt, did_change_res)
                 };
                 switch_needed = switch_needed_here;
 
-                if dpi > 0 {
-                    if let Ok(displays) = crate::server::display_service::try_get_displays() {
-                        if let Some(d) = displays.get(target_idx) {
-                            crate::platform::set_display_dpi_scale(&d.name(), dpi).ok();
-                        }
+                if dpi > 0 && (switch_needed || res_changed) {
+                    if let Some(ref dev_name) = target_dev_name {
+                        crate::platform::set_display_dpi_scale(dev_name, dpi).ok();
                     }
                 }
 
