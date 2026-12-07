@@ -4374,18 +4374,19 @@ impl Connection {
                                         if cur_res.width != best_w as i32
                                             || cur_res.height != best_h as i32
                                         {
-                                            let mut orig = SINGLE_APP_ORIGINAL_RESOLUTION.write().unwrap();
-                                            if orig.is_none() {
-                                                *orig = Some((
-                                                    dev_name.clone(),
-                                                    cur_res.width as usize,
-                                                    cur_res.height as usize,
-                                                ));
+                                            {
+                                                let mut orig = SINGLE_APP_ORIGINAL_RESOLUTION.write().unwrap();
+                                                if orig.is_none() {
+                                                    *orig = Some((
+                                                        dev_name.clone(),
+                                                        cur_res.width as usize,
+                                                        cur_res.height as usize,
+                                                    ));
+                                                }
+                                                if self.single_app_original_resolution.is_none() {
+                                                    self.single_app_original_resolution = orig.clone();
+                                                }
                                             }
-                                            if self.single_app_original_resolution.is_none() {
-                                                self.single_app_original_resolution = orig.clone();
-                                            }
-                                            drop(orig);
                                             log::info!(
                                                 "Single app mode: adjusting {} to closest resolution {}x{} (was {}x{})",
                                                 dev_name,
