@@ -57,6 +57,8 @@ class RemotePage extends StatefulWidget {
   static FFI? activeSessionFFI;
   static List<String> pendingShareFiles = [];
   static String? pendingSharePeerId;
+  static final RxBool showFullScreenAppPicker = false.obs;
+  static final RxString appPickerSearch = ''.obs;
 
   RemotePage(
       {Key? key,
@@ -138,8 +140,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   int? _anchorPointerId;
   final RxBool _isAnchorActive = false.obs;
   final RxBool _isMouseHoveringAnchor = false.obs;
-  final RxBool _showFullScreenAppPicker = false.obs;
-  final RxString _appPickerSearch = ''.obs;
   final RxBool _anchorDidSelect = false.obs;
   final RxBool _anchorBoxSelectMode = false.obs;
   final Rx<String> _anchorSwipeAction = ''.obs; // '', 'copy', 'cut', 'paste', 'escape'
@@ -1074,6 +1074,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (identical(RemotePage.activeSessionFFI, gFFI)) {
       RemotePage.activeSessionFFI = null;
     }
+    RemotePage.showFullScreenAppPicker.value = false;
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
@@ -2845,7 +2846,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           final showMinimizedOrClosed = isSingleApp &&
               !cm.startMenuOpen &&
               (cm.selectedAppMinimized.value || cm.selectedAppClosed.value);
-          if (!_showFullScreenAppPicker.value && !showMinimizedOrClosed) {
+          if (!RemotePage.showFullScreenAppPicker.value && !showMinimizedOrClosed) {
             return const SizedBox.shrink();
           }
           return _buildAppIconGridOverlay();
@@ -2967,13 +2968,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
               child: Row(
                 children: [
-                  if (_showFullScreenAppPicker.value)
+                  if (RemotePage.showFullScreenAppPicker.value)
                     IconButton(
                       icon: const Icon(Icons.arrow_back,
                           color: Colors.white70, size: 22),
                       tooltip: isZh ? '返回' : 'Back',
                       onPressed: () {
-                        _showFullScreenAppPicker.value = false;
+                        RemotePage.showFullScreenAppPicker.value = false;
                       },
                     ),
                   Expanded(
@@ -3006,7 +3007,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                 contentPadding: EdgeInsets.zero,
                               ),
                               onChanged: (v) =>
-                                  _appPickerSearch.value = v.trim(),
+                                  RemotePage.appPickerSearch.value = v.trim(),
                             ),
                           ),
                         ],
@@ -3042,7 +3043,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             Expanded(
               child: Obx(() {
                 final rawList = gFFI.canvasModel.appWindowList.value;
-                final query = _appPickerSearch.value.toLowerCase();
+                final query = RemotePage.appPickerSearch.value.toLowerCase();
                 final filtered = rawList.where((item) {
                   if (query.isEmpty) return true;
                   final t = (item['title']?.toString() ?? '').toLowerCase();
@@ -3078,7 +3079,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           // Banner status if minimized/closed
-                          if (!_showFullScreenAppPicker.value)
+                          if (!RemotePage.showFullScreenAppPicker.value)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 10),
                               child: Text(
@@ -3094,7 +3095,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           InkWell(
                             borderRadius: BorderRadius.circular(12),
                             onTap: () async {
-                              _showFullScreenAppPicker.value = false;
+                              RemotePage.showFullScreenAppPicker.value = false;
                               await bind.sessionPeerOption(
                                   sessionId: gFFI.sessionId,
                                   name: 'select_window',
@@ -3328,7 +3329,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                                 BorderRadius.circular(8),
                                             onTap: () async {
                                               if (wHwnd == 0) return;
-                                              _showFullScreenAppPicker.value =
+                                              RemotePage.showFullScreenAppPicker.value =
                                                   false;
                                               _isStartMenuPushed = false;
                                               if (_showEdit ||
@@ -6932,8 +6933,8 @@ void showOptions(
                   selected: isSingleApp.value,
                   onTap: () async {
                     close();
-                    _appPickerSearch.value = '';
-                    _showFullScreenAppPicker.value = true;
+                    RemotePage.appPickerSearch.value = '';
+                    RemotePage.showFullScreenAppPicker.value = true;
                     await bind.sessionPeerOption(
                         sessionId: gFFI.sessionId,
                         name: 'get_window_list',
