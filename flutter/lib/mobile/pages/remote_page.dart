@@ -1065,6 +1065,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _textCursorPopupTimer?.cancel();
     _pendingTapTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(bind.sessionClose(sessionId: sessionId));
     // https://github.com/flutter/flutter/issues/64935
     if (identical(RemotePage.activeSessionFFI, gFFI)) {
       RemotePage.activeSessionFFI = null;
