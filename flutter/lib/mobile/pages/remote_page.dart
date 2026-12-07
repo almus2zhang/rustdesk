@@ -2852,6 +2852,59 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           return _buildAppIconGridOverlay();
         }),
       ));
+      paints.add(Positioned.fill(
+        child: IgnorePointer(
+          child: Obx(() {
+            final cm = gFFI.canvasModel;
+            if (!cm.switchingApp.value ||
+                RemotePage.showFullScreenAppPicker.value) {
+              return const SizedBox.shrink();
+            }
+            final appName = cm.switchingAppName.value;
+            final label = appName.isNotEmpty
+                ? '正在切换至 $appName...'
+                : '正在切换程序...';
+            return Center(
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0xCC12141A),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0x33FFFFFF)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        valueColor:
+                            AlwaysStoppedAnimation<Color>(Color(0xFF00E5FF)),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        label,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ),
+      ));
       if (isSingleApp && (!keyboardIsVisible || _isStartMenuPushed)) {
         paints.add(Positioned(
           left: 0,

@@ -377,8 +377,8 @@ fn plug_in_vdd_display(name_opt: Option<&str>, width: u32, height: u32) -> Resul
             } else {
                 ensure_vdd_resolution(width, height).ok();
                 let mut found = None;
-                for _ in 0..15 {
-                    std::thread::sleep(Duration::from_millis(100));
+                for _ in 0..25 {
+                    std::thread::sleep(Duration::from_millis(40));
                     found = virtual_display_manager::find_vdd_display()
                         .or_else(|| virtual_display_manager::find_any_vdd_device_name());
                     if found.is_some() {
@@ -431,7 +431,9 @@ fn plug_in_vdd_display(name_opt: Option<&str>, width: u32, height: u32) -> Resul
         target_h as u32,
     )?;
 
-    std::thread::sleep(Duration::from_millis(150));
+    if !was_attached {
+        std::thread::sleep(Duration::from_millis(80));
+    }
 
     if x != 0 || y != 0 {
         crate::platform::windows::set_display_position(&name, x, y).ok();

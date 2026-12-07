@@ -1302,6 +1302,7 @@ class FfiModel with ChangeNotifier {
     if (!_pi.isSupportMultiUiSession || _pi.currentDisplay == display) {
       handleResolutions(peerId, evt['resolutions']);
     }
+    parent.target?.canvasModel.clearSwitchingApp();
     notifyListeners();
   }
 
@@ -2999,6 +3000,9 @@ class CanvasModel with ChangeNotifier {
   final Rx<List<dynamic>> appWindowList = Rx<List<dynamic>>([]);
   final RxBool selectedAppMinimized = false.obs;
   final RxBool selectedAppClosed = false.obs;
+  final RxBool switchingApp = false.obs;
+  final RxString switchingAppName = ''.obs;
+  Timer? _switchingAppTimer;
   bool showWindowPickerModal = false;
   String currentSelectedAppName = '';
   int currentSelectedHwnd = 0;
@@ -3020,6 +3024,15 @@ class CanvasModel with ChangeNotifier {
     _lastCheckedW = 0;
     _lastCheckedH = 0;
     _lastSyncedTargetH = 0;
+    clearSwitchingApp();
+  }
+
+  void clearSwitchingApp() {
+    _switchingAppTimer?.cancel();
+    _switchingAppTimer = null;
+    if (switchingApp.value) {
+      switchingApp.value = false;
+    }
   }
 
   /// 底栏内容区高度（图标行本身的高度）。图标尺寸不变，仅决定这一行占多高。
@@ -3344,6 +3357,12 @@ class CanvasModel with ChangeNotifier {
     rememberApp(hwnd, name);
     currentSelectedHwnd = hwnd;
     currentSelectedAppName = name;
+    switchingAppName.value = name;
+    switchingApp.value = true;
+    _switchingAppTimer?.cancel();
+    _switchingAppTimer = Timer(const Duration(seconds: 5), () {
+      switchingApp.value = false;
+    });
     loadAppCrop(name);
     isSingleAppMode = true;
     startMenuOpen = false;

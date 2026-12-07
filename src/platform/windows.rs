@@ -3344,6 +3344,11 @@ pub fn set_display_dpi_scale(dev_name: &str, target_dpi_percent: u32) -> ResultT
             let scale_rel = target_idx as i32 + dpi_get.min_scale_rel;
             let clamped_rel = scale_rel.clamp(dpi_get.min_scale_rel, dpi_get.max_scale_rel);
 
+            if dpi_get.cur_scale_rel == clamped_rel {
+                applied = true;
+                break;
+            }
+
             let mut dpi_set: DisplayConfigSourceDpiScaleSet = std::mem::zeroed();
             dpi_set.header.r#type = (-4i32) as u32;
             dpi_set.header.size = std::mem::size_of::<DisplayConfigSourceDpiScaleSet>() as u32;

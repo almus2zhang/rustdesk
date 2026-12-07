@@ -4304,6 +4304,7 @@ impl Connection {
         #[allow(unused_mut)]
         let mut switch_needed = false;
         if hwnd != 0 {
+            #[cfg(not(windows))]
             crate::platform::focus_app_window(hwnd);
             #[cfg(windows)]
             {
@@ -4351,46 +4352,51 @@ impl Connection {
                         if crate::virtual_display_manager::is_any_virtual_display(&dev_name)
                             || crate::usb_display::is_this_usb_display(&dev_name)
                         {
-                            if crate::virtual_display_manager::is_vdd_available() {
-                                crate::usb_display::ensure_vdd_resolution(req_w, req_h).ok();
-                            }
-                            if let Some((best_w, best_h)) =
-                                crate::usb_display::closest_resolution(&dev_name, req_w, req_h)
-                            {
-                                if let Ok(cur_res) =
-                                    crate::platform::windows::current_resolution(&dev_name)
+                            let cur_res_opt = crate::platform::windows::current_resolution(&dev_name).ok();
+                            let already_target = cur_res_opt
+                                .as_ref()
+                                .map(|r| r.width as u32 == req_w && r.height as u32 == req_h)
+                                .unwrap_or(false);
+                            if !already_target {
+                                if crate::virtual_display_manager::is_vdd_available() {
+                                    crate::usb_display::ensure_vdd_resolution(req_w, req_h).ok();
+                                }
+                                if let Some((best_w, best_h)) =
+                                    crate::usb_display::closest_resolution(&dev_name, req_w, req_h)
                                 {
-                                    if cur_res.width != best_w as i32
-                                        || cur_res.height != best_h as i32
-                                    {
-                                        let mut orig = SINGLE_APP_ORIGINAL_RESOLUTION.write().unwrap();
-                                        if orig.is_none() {
-                                            *orig = Some((
-                                                dev_name.clone(),
-                                                cur_res.width as usize,
-                                                cur_res.height as usize,
-                                            ));
+                                    if let Some(cur_res) = cur_res_opt {
+                                        if cur_res.width != best_w as i32
+                                            || cur_res.height != best_h as i32
+                                        {
+                                            let mut orig = SINGLE_APP_ORIGINAL_RESOLUTION.write().unwrap();
+                                            if orig.is_none() {
+                                                *orig = Some((
+                                                    dev_name.clone(),
+                                                    cur_res.width as usize,
+                                                    cur_res.height as usize,
+                                                ));
+                                            }
+                                            if self.single_app_original_resolution.is_none() {
+                                                self.single_app_original_resolution = orig.clone();
+                                            }
+                                            drop(orig);
+                                            log::info!(
+                                                "Single app mode: adjusting {} to closest resolution {}x{} (was {}x{})",
+                                                dev_name,
+                                                best_w,
+                                                best_h,
+                                                cur_res.width,
+                                                cur_res.height
+                                            );
+                                            crate::platform::change_resolution(
+                                                &dev_name, best_w, best_h,
+                                            )
+                                            .ok();
+                                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                                            displays =
+                                                crate::server::display_service::try_get_displays()
+                                                    .unwrap_or_default();
                                         }
-                                        if self.single_app_original_resolution.is_none() {
-                                            self.single_app_original_resolution = orig.clone();
-                                        }
-                                        drop(orig);
-                                        log::info!(
-                                            "Single app mode: adjusting {} to closest resolution {}x{} (was {}x{})",
-                                            dev_name,
-                                            best_w,
-                                            best_h,
-                                            cur_res.width,
-                                            cur_res.height
-                                        );
-                                        crate::platform::change_resolution(
-                                            &dev_name, best_w, best_h,
-                                        )
-                                        .ok();
-                                        std::thread::sleep(std::time::Duration::from_millis(100));
-                                        displays =
-                                            crate::server::display_service::try_get_displays()
-                                                .unwrap_or_default();
                                     }
                                 }
                             }
@@ -4431,6 +4437,8 @@ impl Connection {
                     } else {
                         crate::platform::move_window_to_rect_and_maximize(hwnd, ox, oy, dw, dh);
                     }
+                } else {
+                    crate::platform::focus_app_window(hwnd);
                 }
             }
         }
@@ -4445,6 +4453,8 @@ impl Connection {
                 self.display_idx,
                 self.inner.id
             );
+            #[cfg(windows)]
+            crate::usb_display::allow_next_vdd_refresh();
             self.refresh_video_display(Some(self.display_idx));
         }
     }
