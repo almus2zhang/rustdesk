@@ -821,8 +821,7 @@ class FfiModel with ChangeNotifier {
                         ),
                         subtitle: Text(
                           directMode
-                              ? translate(
-                                  'Capture target window directly (isolated, not affected by overlapping windows)')
+                              ? '直接捕获目标窗口（独立隔离，可能无法显示中文输入法候选词）'
                               : translate('Crop from desktop coordinates'),
                           style: const TextStyle(fontSize: 11),
                         ),

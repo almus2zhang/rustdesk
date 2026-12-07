@@ -138,6 +138,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   int? _anchorPointerId;
   final RxBool _isAnchorActive = false.obs;
   final RxBool _isMouseHoveringAnchor = false.obs;
+  final RxBool _showFullScreenAppPicker = false.obs;
+  final RxString _appPickerSearch = ''.obs;
   final RxBool _anchorDidSelect = false.obs;
   final RxBool _anchorBoxSelectMode = false.obs;
   final Rx<String> _anchorSwipeAction = ''.obs; // '', 'copy', 'cut', 'paste', 'escape'
@@ -1544,17 +1546,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
+    final body = gFFI.ffiModel.pi.isSet.isTrue
+        ? RawKeyFocusScope(
+            focusNode: _physicalFocusNode,
+            inputModel: inputModel,
+            child: child)
+        : child;
+    if (!isWebDesktop) {
+      return body;
+    }
     return RawPointerMouseRegion(
       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
       inputModel: inputModel,
       // Disable RawKeyFocusScope before the connecting is established.
       // The "Delete" key on the soft keyboard may be grabbed when inputting the password dialog.
-      child: gFFI.ffiModel.pi.isSet.isTrue
-          ? RawKeyFocusScope(
-              focusNode: _physicalFocusNode,
-              inputModel: inputModel,
-              child: child)
-          : child,
+      child: body,
     );
   }
 
@@ -2241,8 +2247,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
       final paints = <Widget>[
         Positioned.fill(
-          child: RawTouchGestureDetectorRegion(
-            ffi: gFFI,
+          child: RawPointerMouseRegion(
+            cursor: Provider.of<FfiModel>(context).keyboard
+                ? SystemMouseCursors.none
+                : MouseCursor.defer,
+            inputModel: inputModel,
+            child: RawTouchGestureDetectorRegion(
+              ffi: gFFI,
             child: Listener(
               behavior: HitTestBehavior.translucent,
               onPointerDown: (event) {
@@ -2365,6 +2376,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 ),
               ),
             ),
+          ),
           ),
         ),
         ...() {
@@ -2825,19 +2837,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       ));
       final isSingleApp =
           gFFI.canvasModel.isSingleAppMode || widget.isMobileMode;
-      // 单程序模式下目标程序最小化或退出后主机采不到画面，用大图标程序列表
-      // 覆盖主画面，点一下直接切过去（用 Obx 监听确保状态变化立即显示/隐藏）。
-      if (isSingleApp) {
-        paints.add(Positioned.fill(
-          child: Obx(() {
-            final cm = gFFI.canvasModel;
-            final show = !cm.startMenuOpen &&
-                (cm.selectedAppMinimized.value || cm.selectedAppClosed.value);
-            if (!show) return const SizedBox.shrink();
-            return _buildAppIconGridOverlay();
-          }),
-        ));
-      }
+      // 单程序模式下目标程序最小化或退出后主机采不到画面，或用户主动打开全屏程序列表时，
+      // 显示仿 OpenUU 风格的暗色全屏应用/窗口选择页。
+      paints.add(Positioned.fill(
+        child: Obx(() {
+          final cm = gFFI.canvasModel;
+          final showMinimizedOrClosed = isSingleApp &&
+              !cm.startMenuOpen &&
+              (cm.selectedAppMinimized.value || cm.selectedAppClosed.value);
+          if (!_showFullScreenAppPicker.value && !showMinimizedOrClosed) {
+            return const SizedBox.shrink();
+          }
+          return _buildAppIconGridOverlay();
+        }),
+      ));
       if (isSingleApp && (!keyboardIsVisible || _isStartMenuPushed)) {
         paints.add(Positioned(
           left: 0,
@@ -2944,36 +2957,76 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget _buildAppIconGridOverlay() {
     final isZh = localeName.startsWith('zh');
-    return Container(
-      color: const Color(0xEB101824),
+    return Material(
+      color: const Color(0xFF0E1117),
       child: SafeArea(
         child: Column(
           children: [
+            // Top bar: back, search input, refresh
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
-              child: Text(
-                isZh
-                    ? '当前程序已关闭或最小化，点击图标切换程序'
-                    : 'App is closed or minimized, tap an icon to switch',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-            ),
-            Expanded(
-              child: Obx(() {
-                final list = gFFI.canvasModel.appWindowList.value;
-                if (list.isEmpty) {
-                  return Center(
-                    child: TextButton.icon(
-                      icon: const Icon(Icons.refresh,
-                          size: 18, color: Colors.white70),
-                      label: Text(
-                        isZh
-                            ? '没有可切换的程序（点击刷新或左下角打开开始菜单）'
-                            : 'No open apps (Tap to refresh or open Start Menu)',
-                        style: const TextStyle(
-                            color: Colors.white60, fontSize: 13),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+              child: Row(
+                children: [
+                  if (_showFullScreenAppPicker.value)
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back,
+                          color: Colors.white70, size: 22),
+                      tooltip: isZh ? '返回' : 'Back',
+                      onPressed: () {
+                        _showFullScreenAppPicker.value = false;
+                      },
+                    ),
+                  Expanded(
+                    child: Container(
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF181C24),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                            color: const Color(0xFF282E3A), width: 1),
                       ),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.search,
+                              color: Colors.white38, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 13),
+                              decoration: InputDecoration(
+                                hintText: isZh
+                                    ? '搜索应用或窗口...'
+                                    : 'Search apps or windows...',
+                                hintStyle: const TextStyle(
+                                    color: Colors.white38, fontSize: 13),
+                                border: InputBorder.none,
+                                isDense: true,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                              onChanged: (v) =>
+                                  _appPickerSearch.value = v.trim(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    height: 40,
+                    width: 40,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF181C24),
+                      borderRadius: BorderRadius.circular(10),
+                      border:
+                          Border.all(color: const Color(0xFF282E3A), width: 1),
+                    ),
+                    child: IconButton(
+                      icon: const Icon(Icons.refresh,
+                          color: Colors.white70, size: 20),
+                      tooltip: isZh ? '刷新' : 'Refresh',
                       onPressed: () {
                         bind.sessionPeerOption(
                           sessionId: gFFI.sessionId,
@@ -2982,103 +3035,377 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         );
                       },
                     ),
-                  );
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Obx(() {
+                final rawList = gFFI.canvasModel.appWindowList.value;
+                final query = _appPickerSearch.value.toLowerCase();
+                final filtered = rawList.where((item) {
+                  if (query.isEmpty) return true;
+                  final t = (item['title']?.toString() ?? '').toLowerCase();
+                  final n = (item['name']?.toString() ?? '').toLowerCase();
+                  return t.contains(query) || n.contains(query);
+                }).toList();
+
+                // Group windows by executable/app name preserving order
+                final Map<String, List<Map<String, dynamic>>> grouped = {};
+                for (final item in filtered) {
+                  final rawName = item['name']?.toString() ?? 'App';
+                  grouped.putIfAbsent(rawName, () => []).add(item);
                 }
-                return GridView.builder(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    8,
-                    16,
-                    16 + gFFI.canvasModel.singleAppDockHeight,
-                  ),
-                  gridDelegate:
-                      const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 4,
-                    mainAxisSpacing: 18,
-                    crossAxisSpacing: 12,
-                    childAspectRatio: 0.78,
-                  ),
-                  itemCount: list.length,
-                  itemBuilder: (ctx, idx) {
-                    final item = list[idx];
-                    final title = item['title']?.toString() ?? '';
-                    final name = item['name']?.toString() ?? '';
-                    final hwnd =
-                        int.tryParse(item['hwnd']?.toString() ?? '0') ?? 0;
-                    final vMin = item['is_minimized'];
-                    final minimized =
-                        vMin == true || vMin == 1 || vMin == 'true';
-                    final displayName = name.replaceAll(
-                        RegExp(r'\.exe$', caseSensitive: false), '');
-                    final iconData = _resolveAppIcon(name, title);
-                    final iconBase64 = item['icon']?.toString() ?? '';
-                    Widget iconWidget = Icon(iconData,
-                        color: _resolveAppColor(name), size: 40);
-                    if (iconBase64.isNotEmpty) {
-                      try {
-                        final provider = _appIconMemoryCache.putIfAbsent(
-                          iconBase64,
-                          () => MemoryImage(base64Decode(iconBase64)),
-                        );
-                        iconWidget = ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: Image(
-                            image: provider,
-                            width: 40,
-                            height: 40,
-                            fit: BoxFit.contain,
-                            filterQuality: FilterQuality.high,
-                            errorBuilder: (c, e, s) => Icon(iconData,
-                                color: _resolveAppColor(name), size: 40),
-                          ),
-                        );
-                      } catch (_) {}
-                    }
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () async {
-                        if (hwnd == 0) return;
-                        _isStartMenuPushed = false;
-                        if (_showEdit ||
-                            keyboardVisibilityController.isVisible) {
-                          _closeSoftKeyboard();
-                        }
-                        gFFI.canvasModel.selectedAppMinimized.value = false;
-                        gFFI.canvasModel.selectedAppClosed.value = false;
-                        await gFFI.canvasModel.switchToApp(hwnd, name);
-                      },
+                final appEntries = grouped.entries.toList();
+
+                return LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isWide = constraints.maxWidth >= 600;
+                    const double hPad = 14;
+                    const double spacing = 12;
+                    final cardWidth = isWide
+                        ? (constraints.maxWidth - hPad * 2 - spacing) / 2
+                        : (constraints.maxWidth - hPad * 2);
+
+                    return SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        hPad,
+                        4,
+                        hPad,
+                        20 + gFFI.canvasModel.singleAppDockHeight,
+                      ),
                       child: Column(
-                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Container(
-                            width: 60,
-                            height: 60,
-                            decoration: BoxDecoration(
-                              color: const Color(0x22FFFFFF),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: minimized
-                                    ? const Color(0x66FFB74D)
-                                    : const Color(0x22FFFFFF),
-                                width: 1,
+                          // Banner status if minimized/closed
+                          if (!_showFullScreenAppPicker.value)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Text(
+                                isZh
+                                    ? '当前程序已关闭或最小化，点击下方窗口切换'
+                                    : 'App closed or minimized, tap a window to switch',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                    color: Colors.white54, fontSize: 12),
                               ),
                             ),
-                            alignment: Alignment.center,
-                            child: iconWidget,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            displayName,
-                            maxLines: 2,
-                            textAlign: TextAlign.center,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: minimized
-                                  ? const Color(0xCCFFB74D)
-                                  : Colors.white70,
-                              fontSize: 11,
+                          // Full-width "Whole Desktop" banner card
+                          InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () async {
+                              _showFullScreenAppPicker.value = false;
+                              await bind.sessionPeerOption(
+                                  sessionId: gFFI.sessionId,
+                                  name: 'select_window',
+                                  value: '0');
+                              gFFI.ffiModel.pi
+                                  .platformAdditions['selected_window'] = 0;
+                              gFFI.canvasModel.isSingleAppMode = false;
+                              gFFI.canvasModel.selectedAppMinimized.value =
+                                  false;
+                              gFFI.canvasModel.selectedAppClosed.value = false;
+                              await bind.sessionPeerOption(
+                                  sessionId: gFFI.sessionId,
+                                  name: 'is_single_app_mode',
+                                  value: 'N');
+                              await gFFI.canvasModel.updateViewStyle();
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF181C24),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                    color: const Color(0xFF282E3A), width: 1),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.desktop_windows_outlined,
+                                      color: Colors.white70, size: 22),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          isZh ? '整台桌面' : 'Whole Desktop',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          isZh
+                                              ? '镜像完整远端主显示器画面'
+                                              : 'Mirror full remote primary display',
+                                          style: const TextStyle(
+                                              color: Colors.white54,
+                                              fontSize: 11),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
+                          const SizedBox(height: 12),
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8, left: 2),
+                            child: Text(
+                              isZh
+                                  ? '运行中 (${filtered.length})'
+                                  : 'Running (${filtered.length})',
+                              style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          if (appEntries.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 36),
+                              child: Center(
+                                child: TextButton.icon(
+                                  icon: const Icon(Icons.refresh,
+                                      size: 18, color: Colors.white60),
+                                  label: Text(
+                                    isZh
+                                        ? '暂无匹配的运行窗口，点击刷新'
+                                        : 'No matching windows, tap to refresh',
+                                    style: const TextStyle(
+                                        color: Colors.white60, fontSize: 13),
+                                  ),
+                                  onPressed: () {
+                                    bind.sessionPeerOption(
+                                      sessionId: gFFI.sessionId,
+                                      name: 'get_window_list',
+                                      value: '',
+                                    );
+                                  },
+                                ),
+                              ),
+                            )
+                          else
+                            Wrap(
+                              spacing: spacing,
+                              runSpacing: spacing,
+                              children: appEntries.map((entry) {
+                                final rawName = entry.key;
+                                final windows = entry.value;
+                                final first = windows.first;
+                                final displayName = rawName.replaceAll(
+                                    RegExp(r'\.exe$', caseSensitive: false),
+                                    '');
+                                final firstTitle =
+                                    first['title']?.toString() ?? '';
+                                final iconData =
+                                    _resolveAppIcon(rawName, firstTitle);
+                                final iconBase64 =
+                                    first['icon']?.toString() ?? '';
+                                Widget iconWidget = Icon(iconData,
+                                    color: _resolveAppColor(rawName), size: 32);
+                                if (iconBase64.isNotEmpty) {
+                                  try {
+                                    final provider =
+                                        _appIconMemoryCache.putIfAbsent(
+                                      iconBase64,
+                                      () =>
+                                          MemoryImage(base64Decode(iconBase64)),
+                                    );
+                                    iconWidget = ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Image(
+                                        image: provider,
+                                        width: 32,
+                                        height: 32,
+                                        fit: BoxFit.contain,
+                                        filterQuality: FilterQuality.high,
+                                        errorBuilder: (c, e, s) => Icon(
+                                            iconData,
+                                            color: _resolveAppColor(rawName),
+                                            size: 32),
+                                      ),
+                                    );
+                                  } catch (_) {}
+                                }
+                                return Container(
+                                  width: cardWidth,
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF181C24),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                        color: const Color(0xFF282E3A),
+                                        width: 1),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          iconWidget,
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Row(
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    displayName,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 14,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 1),
+                                                  decoration: BoxDecoration(
+                                                    color:
+                                                        const Color(0xFF262C38),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            8),
+                                                  ),
+                                                  child: Text(
+                                                    '${windows.length}',
+                                                    style: const TextStyle(
+                                                      color: Colors.white70,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          IconButton(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                                minWidth: 28, minHeight: 28),
+                                            icon: const Icon(Icons.more_vert,
+                                                color: Colors.white54,
+                                                size: 18),
+                                            onPressed: () {
+                                              _showSingleAppAdjustSheet(
+                                                  context);
+                                            },
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      ...windows.map((w) {
+                                        final wTitle =
+                                            w['title']?.toString() ?? '';
+                                        final wHwnd = int.tryParse(
+                                                w['hwnd']?.toString() ?? '0') ??
+                                            0;
+                                        final vMin = w['is_minimized'];
+                                        final minimized = vMin == true ||
+                                            vMin == 1 ||
+                                            vMin == 'true';
+                                        return Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 6),
+                                          child: InkWell(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            onTap: () async {
+                                              if (wHwnd == 0) return;
+                                              _showFullScreenAppPicker.value =
+                                                  false;
+                                              _isStartMenuPushed = false;
+                                              if (_showEdit ||
+                                                  keyboardVisibilityController
+                                                      .isVisible) {
+                                                _closeSoftKeyboard();
+                                              }
+                                              gFFI.canvasModel
+                                                  .selectedAppMinimized
+                                                  .value = false;
+                                              gFFI.canvasModel.selectedAppClosed
+                                                  .value = false;
+                                              await gFFI.canvasModel
+                                                  .switchToApp(wHwnd, rawName);
+                                            },
+                                            child: Container(
+                                              width: double.infinity,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 9),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFF222732),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                              child: Row(
+                                                children: [
+                                                  Expanded(
+                                                    child: Text(
+                                                      wTitle.isNotEmpty
+                                                          ? wTitle
+                                                          : displayName,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        color: Colors.white70,
+                                                        fontSize: 12,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  if (minimized) ...[
+                                                    const SizedBox(width: 6),
+                                                    Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                          horizontal: 5,
+                                                          vertical: 1),
+                                                      decoration: BoxDecoration(
+                                                        color: const Color(
+                                                            0x33FFB74D),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(4),
+                                                      ),
+                                                      child: Text(
+                                                        isZh ? '最小化' : 'Min',
+                                                        style: const TextStyle(
+                                                          color:
+                                                              Color(0xFFFFB74D),
+                                                          fontSize: 10,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      }),
+                                    ],
+                                  ),
+                                );
+                              }).toList(),
+                            ),
                         ],
                       ),
                     );
@@ -4246,8 +4573,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           buildModeOption(
                             title: localeName.startsWith('zh') ? '从程序直接获取窗口' : 'Direct Window Capture',
                             subtitle: localeName.startsWith('zh')
-                                ? '独立隔离无遮挡，微调裁边时右侧平滑自适应延伸补齐'
-                                : 'Isolated capture, smooth edge resizing',
+                                ? '独立隔离无遮挡，微调裁边时右侧平滑自适应延伸补齐（可能无法显示中文输入法候选词）'
+                                : 'Isolated capture, smooth edge resizing (may not show Chinese IME candidate bar)',
                             modeKey: 'direct',
                             icon: Icons.crop_free,
                           ),
@@ -6605,7 +6932,8 @@ void showOptions(
                   selected: isSingleApp.value,
                   onTap: () async {
                     close();
-                    gFFI.canvasModel.showWindowPickerModal = true;
+                    _appPickerSearch.value = '';
+                    _showFullScreenAppPicker.value = true;
                     await bind.sessionPeerOption(
                         sessionId: gFFI.sessionId,
                         name: 'get_window_list',
