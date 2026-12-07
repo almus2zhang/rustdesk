@@ -4314,41 +4314,43 @@ impl Connection {
                 let req_h = if desk_h > 0 { (desk_h as u32 / 16) * 16 } else { 2160u32 };
 
                 let (target_idx, switch_needed_here, rect_info, target_dev_name, res_changed) = {
-                    let mut displays = crate::server::display_service::try_get_displays().unwrap_or_default();
+                    let (t_idx, dev_name_opt, mut r_info, sw_here) = {
+                        let mut displays = crate::server::display_service::try_get_displays().unwrap_or_default();
 
-                    let mut v_display_idx = displays.iter().position(|d| {
-                        crate::virtual_display_manager::is_vdd_display(&d.name())
-                            || crate::virtual_display_manager::is_any_virtual_display(&d.name())
-                            || crate::usb_display::is_this_usb_display(&d.name())
-                    });
+                        let mut v_display_idx = displays.iter().position(|d| {
+                            crate::virtual_display_manager::is_vdd_display(&d.name())
+                                || crate::virtual_display_manager::is_any_virtual_display(&d.name())
+                                || crate::usb_display::is_this_usb_display(&d.name())
+                        });
 
-                    // 只有物理屏的话才加一块 2800x2160 虚拟屏；
-                    // 已经有虚拟屏（包括用户手动加的、USB 副屏的）就直接用那块。
-                    if v_display_idx.is_none() {
-                        log::info!("Single app mode: no virtual display found, plugging in VDD virtual display for {}x{}", req_w, req_h);
-                        // Make sure the 2800x2160 resolution is a declared VDD mode,
-                        // otherwise closest_resolution() snaps it to another size.
-                        if crate::virtual_display_manager::is_vdd_available() {
-                            crate::usb_display::ensure_vdd_resolution(req_w, req_h).ok();
+                        // 只有物理屏的话才加一块 2800x2160 虚拟屏；
+                        // 已经有虚拟屏（包括用户手动加的、USB 副屏的）就直接用那块。
+                        if v_display_idx.is_none() {
+                            log::info!("Single app mode: no virtual display found, plugging in VDD virtual display for {}x{}", req_w, req_h);
+                            // Make sure the 2800x2160 resolution is a declared VDD mode,
+                            // otherwise closest_resolution() snaps it to another size.
+                            if crate::virtual_display_manager::is_vdd_available() {
+                                crate::usb_display::ensure_vdd_resolution(req_w, req_h).ok();
+                            }
+                            if let Ok(_) = crate::usb_display::plug_in_usb_display(req_w, req_h) {
+                                self.single_app_vdd_added = true;
+                                SINGLE_APP_VDD_ADDED.store(true, std::sync::atomic::Ordering::SeqCst);
+                                crate::server::display_service::check_displays_changed().ok();
+                                displays = crate::server::display_service::try_get_displays().unwrap_or_default();
+                                v_display_idx = displays.iter().position(|d| {
+                                    crate::virtual_display_manager::is_vdd_display(&d.name())
+                                        || crate::virtual_display_manager::is_any_virtual_display(&d.name())
+                                        || crate::usb_display::is_this_usb_display(&d.name())
+                                });
+                            }
                         }
-                        if let Ok(_) = crate::usb_display::plug_in_usb_display(req_w, req_h) {
-                            self.single_app_vdd_added = true;
-                            SINGLE_APP_VDD_ADDED.store(true, std::sync::atomic::Ordering::SeqCst);
-                            crate::server::display_service::check_displays_changed().ok();
-                            displays = crate::server::display_service::try_get_displays().unwrap_or_default();
-                            v_display_idx = displays.iter().position(|d| {
-                                crate::virtual_display_manager::is_vdd_display(&d.name())
-                                    || crate::virtual_display_manager::is_any_virtual_display(&d.name())
-                                    || crate::usb_display::is_this_usb_display(&d.name())
-                            });
-                        }
-                    }
 
-                    let t_idx = v_display_idx.unwrap_or(self.display_idx);
-                    let dev_name_opt = displays.get(t_idx).map(|d| d.name());
-                    let mut r_info = displays.get(t_idx).map(|d| (d.origin(), d.width() as i32, d.height() as i32));
-                    let sw_here = v_display_idx.is_some() && self.display_idx != t_idx;
-                    drop(displays);
+                        let t_idx = v_display_idx.unwrap_or(self.display_idx);
+                        let dev_name_opt = displays.get(t_idx).map(|d| d.name());
+                        let r_info = displays.get(t_idx).map(|d| (d.origin(), d.width() as i32, d.height() as i32));
+                        let sw_here = v_display_idx.is_some() && self.display_idx != t_idx;
+                        (t_idx, dev_name_opt, r_info, sw_here)
+                    };
 
                     let mut did_change_res = false;
                     // 单程序模式下将虚拟屏调整为 2800x2160；物理屏不碰。
