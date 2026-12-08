@@ -67,6 +67,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
   final bool isCamera;
+  final bool Function(Offset globalPos)? shouldIgnoreTouchAt;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -74,6 +75,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.child,
     required this.ffi,
     this.isCamera = false,
+    this.shouldIgnoreTouchAt,
   });
 
   @override
@@ -168,17 +170,28 @@ class _RawTouchGestureDetectorRegionState
     super.dispose();
   }
 
+  bool _ignoreCurrentTouch = false;
+
   @override
   Widget build(BuildContext context) {
-    return RawGestureDetector(
-      behavior: HitTestBehavior.opaque,
-      child: widget.child,
-      gestures: makeGestures(context),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) {
+        if (kTouchBasedDeviceKinds.contains(e.kind)) {
+          _ignoreCurrentTouch =
+              widget.shouldIgnoreTouchAt?.call(e.position) ?? false;
+        }
+      },
+      child: RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        child: widget.child,
+        gestures: makeGestures(context),
+      ),
     );
   }
 
   bool isNotTouchBasedDevice() {
-    return !kTouchBasedDeviceKinds.contains(lastDeviceKind);
+    return _ignoreCurrentTouch || !kTouchBasedDeviceKinds.contains(lastDeviceKind);
   }
 
   // Mobile, mouse mode.

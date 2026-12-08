@@ -139,7 +139,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   int? _anchorPointerId;
   final RxBool _isAnchorActive = false.obs;
-  final RxBool _isMouseHoveringAnchor = false.obs;
   final RxBool _anchorDidSelect = false.obs;
   final RxBool _anchorBoxSelectMode = false.obs;
   final Rx<String> _anchorSwipeAction = ''.obs; // '', 'copy', 'cut', 'paste', 'escape'
@@ -2255,6 +2254,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             inputModel: inputModel,
             child: RawTouchGestureDetectorRegion(
               ffi: gFFI,
+              shouldIgnoreTouchAt: (globalPos) {
+                if (_isAnchorActive.value) return true;
+                final isAnchorEnabled =
+                    !gFFI.ffiModel.touchMode && gFFI.ffiModel.leftAnchorZone.value;
+                if (!isAnchorEnabled) return false;
+                return _getLeftAnchorZoneRect(size).contains(globalPos);
+              },
             child: Listener(
               behavior: HitTestBehavior.translucent,
               onPointerDown: (event) {
@@ -2418,23 +2424,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               top: anchorRect.top,
               width: anchorRect.width,
               height: anchorRect.height,
-              child: MouseRegion(
-                opaque: false,
-                onEnter: (_) => _isMouseHoveringAnchor.value = true,
-                onHover: (_) {
-                  if (!_isMouseHoveringAnchor.value) {
-                    _isMouseHoveringAnchor.value = true;
-                  }
-                },
-                onExit: (_) => _isMouseHoveringAnchor.value = false,
-                child: Obx(
-                  () => IgnorePointer(
-                    ignoring: _isMouseHoveringAnchor.value,
-                    child: Listener(
-                      behavior: HitTestBehavior.opaque,
-                      onPointerDown: (event) {
-                        if (event.kind == PointerDeviceKind.mouse) return;
-                        if (_anchorPointerId == null) {
+              child: Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: (event) {
+                  if (event.kind == PointerDeviceKind.mouse) return;
+                  if (_anchorPointerId == null) {
                     _dismissAnchorSelectionMenu();
                     _anchorPointerId = event.pointer;
                     _activeAnchorRect = anchorRect;
@@ -2523,9 +2517,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   }
                 },
                 child: const SizedBox.expand(),
-              ),
-                  ),
-                ),
               ),
             ),
 
