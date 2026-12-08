@@ -1502,29 +1502,30 @@ class InputModel {
   ui.Offset _lastMouseDownPos = ui.Offset.zero;
 
   /// Check if a touch tap event should be ignored because it's a duplicate
-  /// of a recent mouse event (iOS Magic Mouse issue).
+  /// of a recent mouse event (iOS Magic Mouse / Android synthesized touch issue).
   bool shouldIgnoreTouchTap(ui.Offset pos) {
-    if (!isIOS) return false;
+    if (!isIOS && !isAndroid) return false;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final dt = nowMs - _lastMouseDownTimeMs;
     final distance = (_lastMouseDownPos - pos).distance;
-    // If touch tap is within 2000ms and 80px of the last mouse down,
-    // it's likely a duplicate event from the same Magic Mouse click.
-    if (dt >= 0 && dt < 2000 && distance < 80.0) {
+    final maxDt = isIOS ? 2000 : 400;
+    // If touch tap is within maxDt and 80px of the last mouse down,
+    // it's likely a duplicate event from the same mouse click.
+    if (dt >= 0 && dt < maxDt && distance < 80.0) {
       debugPrint("shouldIgnoreTouchTap: IGNORED (dt=$dt, dist=$distance)");
       return true;
     }
     return false;
   }
 
-  /// iOS may emit a synthesized touch event after a real mouse click.
+  /// iOS/Android may emit a synthesized touch event after a real mouse click.
   /// This helper ignores touch-down events that arrive shortly after a mouse down,
-  /// even when the position is far (e.g., near the top edge).
+  /// even when the position is far (e.g., near the screen edge).
   bool _shouldIgnoreTouchAfterMouse(int nowMs) {
-    if (!isIOS) return false;
-    const int kTouchAfterMouseWindowMs = 700;
+    if (!isIOS && !isAndroid) return false;
+    final int windowMs = isIOS ? 700 : 350;
     final dt = nowMs - _lastMouseDownTimeMs;
-    return dt >= 0 && dt < kTouchAfterMouseWindowMs;
+    return dt >= 0 && dt < windowMs;
   }
 
   void onPointDownImage(PointerDownEvent e) {

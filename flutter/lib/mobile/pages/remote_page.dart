@@ -2421,6 +2421,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               child: MouseRegion(
                 opaque: false,
                 onEnter: (_) => _isMouseHoveringAnchor.value = true,
+                onHover: (_) {
+                  if (!_isMouseHoveringAnchor.value) {
+                    _isMouseHoveringAnchor.value = true;
+                  }
+                },
                 onExit: (_) => _isMouseHoveringAnchor.value = false,
                 child: Obx(
                   () => IgnorePointer(
