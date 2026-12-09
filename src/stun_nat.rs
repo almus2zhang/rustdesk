@@ -150,8 +150,8 @@ fn build_stun_binding_request() -> ([u8; 20], [u8; 12]) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let r1 = rand::random::<u64>() ^ (now_nanos as u64);
-    let r2 = rand::random::<u32>();
+    let r1 = hbb_common::rand::random::<u64>() ^ (now_nanos as u64);
+    let r2 = hbb_common::rand::random::<u32>();
     tx_id[0..8].copy_from_slice(&r1.to_be_bytes());
     tx_id[8..12].copy_from_slice(&r2.to_be_bytes());
     buf[8..20].copy_from_slice(&tx_id);
