@@ -430,6 +430,55 @@ class _GestureHelpState extends State<GestureHelp> {
                           ),
                         ),
                       if (!_touchMode && gFFI.ffiModel.leftAnchorZone.value)
+                        Transform.translate(
+                          offset: const Offset(14.0, -6.0),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              InkWell(
+                                onTap: () {
+                                  gFFI.ffiModel.toggleRightQuickDot();
+                                  setState(() {});
+                                },
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Checkbox(
+                                      value: gFFI.ffiModel.rightQuickDotEnabled.value,
+                                      onChanged: (_) {
+                                        gFFI.ffiModel.toggleRightQuickDot();
+                                        setState(() {});
+                                      },
+                                    ),
+                                    Text(
+                                      localeName.startsWith('zh')
+                                          ? '长按1秒唤出右侧快捷圆点 (上Home/下End/左后退)'
+                                          : 'Hold 1s for Right Quick Dot (Up:Home/Down:End/Left:Back)',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (gFFI.ffiModel.rightQuickDotEnabled.value)
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () {
+                                    gFFI.ffiModel.resetRightQuickDotPos();
+                                    setState(() {});
+                                  },
+                                  child: Text(
+                                    localeName.startsWith('zh') ? '重置位置' : 'Reset',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      if (!_touchMode && gFFI.ffiModel.leftAnchorZone.value)
                         Padding(
                           padding: const EdgeInsets.only(left: 24.0, bottom: 8.0),
                           child: Wrap(

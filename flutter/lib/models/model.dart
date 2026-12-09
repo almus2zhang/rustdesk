@@ -223,6 +223,9 @@ class FfiModel with ChangeNotifier {
   final RxDouble anchorZoneHeight = 100.0.obs;
   final RxDouble anchorZoneWidth = 100.0.obs;
   final RxBool isAdjustingAnchorZone = false.obs;
+  final RxBool rightQuickDotEnabled = true.obs;
+  final RxDouble rightQuickDotX = (-1.0).obs;
+  final RxDouble rightQuickDotY = (-1.0).obs;
 
   void loadAnchorZoneOptions() {
     final b = bind.mainGetLocalOption(key: 'anchor_zone_bottom');
@@ -245,6 +248,38 @@ class FfiModel with ChangeNotifier {
     } else {
       anchorZoneWidth.value = 100.0;
     }
+
+    final qd = bind.mainGetLocalOption(key: 'right_quick_dot_enabled');
+    rightQuickDotEnabled.value = qd.isEmpty ? true : qd != 'N';
+    final qdx = bind.mainGetLocalOption(key: 'right_quick_dot_x');
+    rightQuickDotX.value = qdx.isNotEmpty ? (double.tryParse(qdx) ?? -1.0) : -1.0;
+    final qdy = bind.mainGetLocalOption(key: 'right_quick_dot_y');
+    rightQuickDotY.value = qdy.isNotEmpty ? (double.tryParse(qdy) ?? -1.0) : -1.0;
+  }
+
+  void toggleRightQuickDot() {
+    rightQuickDotEnabled.value = !rightQuickDotEnabled.value;
+    bind.mainSetLocalOption(
+        key: 'right_quick_dot_enabled',
+        value: rightQuickDotEnabled.value ? 'Y' : 'N');
+    notifyListeners();
+  }
+
+  void saveRightQuickDotPos(double x, double y) {
+    rightQuickDotX.value = x;
+    rightQuickDotY.value = y;
+    bind.mainSetLocalOption(
+        key: 'right_quick_dot_x', value: x.toStringAsFixed(1));
+    bind.mainSetLocalOption(
+        key: 'right_quick_dot_y', value: y.toStringAsFixed(1));
+  }
+
+  void resetRightQuickDotPos() {
+    rightQuickDotX.value = -1.0;
+    rightQuickDotY.value = -1.0;
+    bind.mainSetLocalOption(key: 'right_quick_dot_x', value: '-1.0');
+    bind.mainSetLocalOption(key: 'right_quick_dot_y', value: '-1.0');
+    notifyListeners();
   }
 
   void saveAnchorZoneOptions() {

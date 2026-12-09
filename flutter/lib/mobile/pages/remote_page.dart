@@ -158,6 +158,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   DateTime _actionDownTime = DateTime.fromMillisecondsSinceEpoch(0);
   Offset _actionLastPos = Offset.zero;
   bool _actionHasMoved = false;
+  Timer? _anchorLongPressDotTimer;
+  final RxBool _showRightQuickDot = false.obs;
+  Timer? _quickDotDragTimer;
+  bool _quickDotDragging = false;
+  Offset _quickDotDownPos = Offset.zero;
+  Offset _quickDotInitPos = Offset.zero;
+  Offset _quickDotLastPos = Offset.zero;
+  final RxString _quickDotSwipeAction = ''.obs;
 
   Rect _getLeftAnchorZoneRect(Size size) {
     final bottom = gFFI.ffiModel.anchorZoneBottom.value;
@@ -513,6 +521,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _resetLeftAnchorState() {
+    _anchorLongPressDotTimer?.cancel();
+    _anchorLongPressDotTimer = null;
     _stopAnchorBackspaceRepeat();
     if (_anchorSelectionMouseDown) {
       _anchorSelectionMouseDown = false;
@@ -624,6 +634,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _handleAnchorActionDown(PointerDownEvent event) {
+    _anchorLongPressDotTimer?.cancel();
+    _anchorLongPressDotTimer = null;
     _dismissAnchorSelectionMenu();
     _actionPointerId = event.pointer;
     _actionDownPos = event.position;
@@ -1090,6 +1102,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _transferHideTimer?.cancel();
     _appListRefreshTimer?.cancel();
     _collapseLongPressTimer?.cancel();
+    _anchorLongPressDotTimer?.cancel();
+    _quickDotDragTimer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
     SystemChrome.setPreferredOrientations([]);
     gFFI.dialogManager.dismissAll();
@@ -2441,6 +2455,30 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     _anchorScrollY = 0;
                     _anchorSwipeAction.value = '';
                     _isAnchorActive.value = true;
+                    _anchorLongPressDotTimer?.cancel();
+                    if (gFFI.ffiModel.rightQuickDotEnabled.value) {
+                      _anchorLongPressDotTimer =
+                          Timer(const Duration(seconds: 1), () {
+                        if (!mounted ||
+                            _anchorPointerId == null ||
+                            _anchorDidSelect.value ||
+                            _actionHasMoved ||
+                            _anchorSwipeAction.value.isNotEmpty ||
+                            _anchorBoxSelectMode.value) {
+                          return;
+                        }
+                        _showRightQuickDot.value = !_showRightQuickDot.value;
+                        HapticFeedback.mediumImpact();
+                        final isZh = localeName.startsWith('zh');
+                        BotToast.showText(
+                          text: _showRightQuickDot.value
+                              ? (isZh
+                                  ? '已开启右侧快捷圆点 (上:Home 下:End 左:后退，长按可拖动)'
+                                  : 'Right quick dot shown (U:Home D:End L:Back)')
+                              : (isZh ? '已隐藏右侧快捷圆点' : 'Right quick dot hidden'),
+                        );
+                      });
+                    }
                   } else if (_actionPointerId == null &&
                       event.pointer != _anchorPointerId) {
                     _handleAnchorActionDown(event);
@@ -2448,6 +2486,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 },
                 onPointerMove: (event) async {
                   if (event.pointer == _anchorPointerId) {
+                    if ((event.position - _anchorDownPos).distance > 12.0) {
+                      _anchorLongPressDotTimer?.cancel();
+                      _anchorLongPressDotTimer = null;
+                    }
                     if (!_anchorBoxSelectMode.value &&
                         !_anchorDidSelect.value &&
                         !_actionHasMoved) {
@@ -2832,6 +2874,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ? _buildFloatingEscKeyContent()
             : const SizedBox.shrink()),
       ));
+      paints.add(_buildRightQuickDot(size));
       final isSingleApp =
           gFFI.canvasModel.isSingleAppMode || widget.isMobileMode;
       // 单程序模式下目标程序最小化或退出后主机采不到画面，或用户主动打开全屏程序列表时，
@@ -5217,6 +5260,199 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         ],
       ),
     );
+  }
+
+  Widget _buildRightQuickDot(Size size) {
+    return Obx(() {
+      if (gFFI.ffiModel.touchMode ||
+          !gFFI.ffiModel.leftAnchorZone.value ||
+          !gFFI.ffiModel.rightQuickDotEnabled.value ||
+          !_showRightQuickDot.value) {
+        return const SizedBox.shrink();
+      }
+      const double dotSize = 48.0;
+      final double maxX = max(8.0, size.width - dotSize - 8.0);
+      final double maxY = max(40.0, size.height - dotSize - 40.0);
+      final double defaultX = max(8.0, size.width - dotSize - 14.0);
+      final double defaultY = ((size.height - dotSize) / 2.0).clamp(40.0, maxY);
+      final double curX = gFFI.ffiModel.rightQuickDotX.value >= 0
+          ? gFFI.ffiModel.rightQuickDotX.value.clamp(8.0, maxX)
+          : defaultX;
+      final double curY = gFFI.ffiModel.rightQuickDotY.value >= 0
+          ? gFFI.ffiModel.rightQuickDotY.value.clamp(40.0, maxY)
+          : defaultY;
+
+      final action = _quickDotSwipeAction.value;
+      final isZh = localeName.startsWith('zh');
+      String actionLabel = '';
+      IconData dotIcon = Icons.control_camera_rounded;
+      if (_quickDotDragging) {
+        dotIcon = Icons.open_with_rounded;
+        actionLabel = isZh ? '拖动调整位置' : 'Drag to move';
+      } else if (action == 'home') {
+        dotIcon = Icons.vertical_align_top_rounded;
+        actionLabel = 'HOME';
+      } else if (action == 'end') {
+        dotIcon = Icons.vertical_align_bottom_rounded;
+        actionLabel = 'END';
+      } else if (action == 'back') {
+        dotIcon = Icons.arrow_back_rounded;
+        actionLabel = isZh ? '网页后退' : 'Back';
+      }
+
+      return Positioned(
+        left: curX,
+        top: curY,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (actionLabel.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(right: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xDD1976D2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.white38, width: 1),
+                ),
+                child: Text(
+                  actionLabel,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+              ),
+            Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (event) {
+                if (event.kind == PointerDeviceKind.mouse) return;
+                _quickDotDownPos = event.position;
+                _quickDotLastPos = event.position;
+                _quickDotInitPos = Offset(curX, curY);
+                _quickDotDragging = false;
+                _quickDotSwipeAction.value = '';
+                _quickDotDragTimer?.cancel();
+                _quickDotDragTimer =
+                    Timer(const Duration(milliseconds: 300), () {
+                  if (!mounted || _quickDotSwipeAction.value.isNotEmpty) {
+                    return;
+                  }
+                  if ((_quickDotLastPos - _quickDotDownPos).distance < 14.0) {
+                    _quickDotDragging = true;
+                    HapticFeedback.selectionClick();
+                    setState(() {});
+                  }
+                });
+              },
+              onPointerMove: (event) {
+                if (event.kind == PointerDeviceKind.mouse) return;
+                _quickDotLastPos = event.position;
+                final delta = event.position - _quickDotDownPos;
+                if (_quickDotDragging) {
+                  final nextX = (_quickDotInitPos.dx + delta.dx).clamp(8.0, maxX);
+                  final nextY = (_quickDotInitPos.dy + delta.dy).clamp(40.0, maxY);
+                  gFFI.ffiModel.rightQuickDotX.value = nextX;
+                  gFFI.ffiModel.rightQuickDotY.value = nextY;
+                  return;
+                }
+                if (delta.distance >= 20.0) {
+                  _quickDotDragTimer?.cancel();
+                  _quickDotDragTimer = null;
+                  if (delta.dy < -20.0 && delta.dy.abs() > delta.dx.abs()) {
+                    _quickDotSwipeAction.value = 'home';
+                  } else if (delta.dy > 20.0 && delta.dy.abs() > delta.dx.abs()) {
+                    _quickDotSwipeAction.value = 'end';
+                  } else if (delta.dx < -20.0 && delta.dx.abs() > delta.dy.abs()) {
+                    _quickDotSwipeAction.value = 'back';
+                  } else {
+                    _quickDotSwipeAction.value = '';
+                  }
+                }
+              },
+              onPointerUp: (event) {
+                if (event.kind == PointerDeviceKind.mouse) return;
+                _quickDotDragTimer?.cancel();
+                _quickDotDragTimer = null;
+                if (_quickDotDragging) {
+                  _quickDotDragging = false;
+                  gFFI.ffiModel.saveRightQuickDotPos(
+                    gFFI.ffiModel.rightQuickDotX.value >= 0
+                        ? gFFI.ffiModel.rightQuickDotX.value
+                        : curX,
+                    gFFI.ffiModel.rightQuickDotY.value >= 0
+                        ? gFFI.ffiModel.rightQuickDotY.value
+                        : curY,
+                  );
+                  setState(() {});
+                  return;
+                }
+                final act = _quickDotSwipeAction.value;
+                _quickDotSwipeAction.value = '';
+                if (act.isEmpty) return;
+                if (!gFFI.inputModel.keyboardPerm ||
+                    gFFI.inputModel.isViewCamera) {
+                  return;
+                }
+                if (act == 'home') {
+                  gFFI.inputModel.inputKey('VK_HOME');
+                } else if (act == 'end') {
+                  gFFI.inputModel.inputKey('VK_END');
+                } else if (act == 'back') {
+                  bind.sessionInputKey(
+                    sessionId: gFFI.sessionId,
+                    name: 'VK_LEFT',
+                    down: false,
+                    press: true,
+                    alt: true,
+                    ctrl: false,
+                    shift: false,
+                    command: false,
+                  );
+                }
+              },
+              onPointerCancel: (event) {
+                _quickDotDragTimer?.cancel();
+                _quickDotDragTimer = null;
+                _quickDotDragging = false;
+                _quickDotSwipeAction.value = '';
+              },
+              child: Container(
+                width: dotSize,
+                height: dotSize,
+                decoration: BoxDecoration(
+                  color: (action.isNotEmpty || _quickDotDragging)
+                      ? const Color(0xCC1976D2)
+                      : const Color(0x99181C24),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: (action.isNotEmpty || _quickDotDragging)
+                        ? Colors.cyanAccent
+                        : const Color(0x8800E5FF),
+                    width: 1.6,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black45,
+                      blurRadius: 8,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Icon(
+                  dotIcon,
+                  color: Colors.white,
+                  size: 22,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    });
   }
 
   Widget _buildFloatingEscKeyContent() {
