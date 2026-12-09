@@ -2712,9 +2712,9 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                 '启用 STUN 穿透 (本机端口: $localPort)',
                 style: TextStyle(fontSize: _kContentFontSize),
               ),
-              subtitle: const Text(
-                '优先使用 TCP 同端口复用穿透并保活，失败自动尝试 UDP 回退；关闭直连端口配置时默认使用 21118',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
+              subtitle: Text(
+                '优先使用 TCP 同端口复用穿透并保活，失败自动尝试 UDP 回退；需在路由器做好端口转发（WAN:$localPort → 本机:$localPort）或 DMZ，未设置直连端口时默认 21118',
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
               ),
               enabled: !locked,
               trailing: Switch(
@@ -3033,6 +3033,12 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                         method = 'POST';
                         setDialogState(() {});
                       },
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.menu_book_outlined, size: 15),
+                      label: const Text('内链通使用教程 (mi-d.cn/11260)',
+                          style: TextStyle(fontSize: 12)),
+                      onPressed: () => launchUrlString('https://mi-d.cn/11260'),
                     ),
                   ],
                 ),
