@@ -174,18 +174,18 @@ class _RawTouchGestureDetectorRegionState
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: (e) {
-        if (kTouchBasedDeviceKinds.contains(e.kind)) {
-          _ignoreCurrentTouch =
-              widget.shouldIgnoreTouchAt?.call(e.position) ?? false;
-        }
-      },
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.opaque,
+    return RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      gestures: makeGestures(context),
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (e) {
+          if (kTouchBasedDeviceKinds.contains(e.kind)) {
+            _ignoreCurrentTouch =
+                widget.shouldIgnoreTouchAt?.call(e.position) ?? false;
+          }
+        },
         child: widget.child,
-        gestures: makeGestures(context),
       ),
     );
   }
@@ -232,6 +232,10 @@ class _RawTouchGestureDetectorRegionState
     _twoFingerInertiaTimer = null;
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
+    if (widget.shouldIgnoreTouchAt?.call(d.globalPosition) == true) {
+      _ignoreCurrentTouch = true;
+      return;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -338,6 +342,10 @@ class _RawTouchGestureDetectorRegionState
     _twoFingerInertiaTimer?.cancel();
     _twoFingerInertiaTimer = null;
     lastDeviceKind = d.kind;
+    if (widget.shouldIgnoreTouchAt?.call(d.globalPosition) == true) {
+      _ignoreCurrentTouch = true;
+      return;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -534,6 +542,10 @@ class _RawTouchGestureDetectorRegionState
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
+    if (widget.shouldIgnoreTouchAt?.call(d.globalPosition) == true) {
+      _ignoreCurrentTouch = true;
+      return;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
