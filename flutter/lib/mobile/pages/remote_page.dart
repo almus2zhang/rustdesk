@@ -2475,7 +2475,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     _quickDotHideTimer?.cancel();
                     if (gFFI.ffiModel.rightQuickDotEnabled.value) {
                       _anchorLongPressDotTimer =
-                          Timer(const Duration(seconds: 1), () {
+                          Timer(const Duration(milliseconds: 100), () {
                         if (!mounted ||
                             _anchorPointerId == null ||
                             _anchorDidSelect.value ||

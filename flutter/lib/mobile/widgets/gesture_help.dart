@@ -452,8 +452,8 @@ class _GestureHelpState extends State<GestureHelp> {
                                     ),
                                     Text(
                                       localeName.startsWith('zh')
-                                          ? '长按1秒唤出右侧快捷圆点 (上Home/下End/左后退)'
-                                          : 'Hold 1s for Right Quick Dot (Up:Home/Down:End/Left:Back)',
+                                          ? '手势区唤出右侧快捷圆点 (上Home/下End/左后退)'
+                                          : 'Right Quick Dot on Gesture Zone (Up:Home/Down:End/Left:Back)',
                                       style: const TextStyle(fontSize: 12),
                                     ),
                                   ],
