@@ -15,6 +15,8 @@ mod client;
 mod lan;
 #[cfg(not(any(target_os = "ios")))]
 mod rendezvous_mediator;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod stun_nat;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::rendezvous_mediator::*;
 /// cbindgen:ignore

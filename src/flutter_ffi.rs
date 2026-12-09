@@ -2989,6 +2989,34 @@ pub fn main_get_common(key: String) -> String {
         }
         #[cfg(not(windows))]
         return "[]".to_owned();
+    } else if key == "stun-status" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let raw = std::thread::spawn(|| {
+                crate::ipc::get_options()
+                    .get(crate::stun_nat::OPTION_STUN_RUNTIME_STATUS)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .join()
+            .unwrap_or_default();
+            if !raw.trim().is_empty() {
+                return raw;
+            }
+            return crate::stun_nat::load_status_json();
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "{}".to_owned();
+    } else if key == "stun-default-servers" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::stun_nat::DEFAULT_STUN_SERVERS.to_string();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "".to_owned();
+    } else if key == "stun-test-webhook" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::stun_nat::test_webhook_now();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "error:Not supported on mobile".to_owned();
     } else if key == "share-cache-dir" {
         #[cfg(target_os = "windows")]
         return crate::platform::get_share_cache_dir()

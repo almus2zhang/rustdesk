@@ -774,16 +774,34 @@ fn get_direct_port() -> i32 {
 async fn direct_server(server: ServerPtr) {
     #[cfg(target_os = "windows")]
     crate::server::web_server::start_web_avi_server(server.clone());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    tokio::spawn(crate::stun_nat::run_stun_keeper());
     let mut listener = None;
     let mut port = 0;
     loop {
-        let disabled = !option2bool(
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let stun_enabled = option2bool(
+            crate::stun_nat::OPTION_STUN_ENABLED,
+            &Config::get_option(crate::stun_nat::OPTION_STUN_ENABLED),
+        );
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let stun_enabled = false;
+        let disabled = (!option2bool(
             OPTION_DIRECT_SERVER,
             &Config::get_option(OPTION_DIRECT_SERVER),
-        ) || option2bool("stop-service", &Config::get_option("stop-service"));
+        ) && !stun_enabled)
+            || option2bool("stop-service", &Config::get_option("stop-service"));
         if !disabled && listener.is_none() {
             port = get_direct_port();
-            match hbb_common::tcp::listen_any(port as _).await {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let listen_res = if stun_enabled {
+                crate::stun_nat::listen_any_reusable(port as _).await
+            } else {
+                hbb_common::tcp::listen_any(port as _).await
+            };
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let listen_res = hbb_common::tcp::listen_any(port as _).await;
+            match listen_res {
                 Ok(l) => {
                     listener = Some(l);
                     log::info!(
