@@ -2674,6 +2674,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
     final stunServer = (statusMap['stun_server'] ?? '').toString();
     final protocol = (statusMap['protocol'] ?? '').toString();
     final natType = (statusMap['nat_type'] ?? '').toString();
+    final upnpStatus = (statusMap['upnp_status'] ?? '').toString();
     final whStatus = (statusMap['webhook_status'] ?? '').toString();
     final errMsg = (statusMap['error'] ?? '').toString();
 
@@ -2810,6 +2811,19 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                       Text(
                         'STUN 服务器: $stunServer  |  内网端口: $localPort',
                         style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    if (upnpStatus.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          'UPnP 自动映射: $upnpStatus',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: upnpStatus.startsWith('ok:')
+                                ? Colors.green
+                                : Colors.orangeAccent,
+                          ),
+                        ),
                       ),
                     if (whEnabled && whUrl.isNotEmpty)
                       Padding(

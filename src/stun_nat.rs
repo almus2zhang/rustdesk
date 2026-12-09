@@ -66,6 +66,8 @@ pub struct StunRuntimeStatus {
     pub protocol: String,
     #[serde(default)]
     pub nat_type: String,
+    #[serde(default)]
+    pub upnp_status: String,
     pub webhook_status: String,
     pub webhook_time: String,
     pub error: String,
@@ -494,6 +496,188 @@ async fn maybe_publish_webhook(status: &mut StunRuntimeStatus, force: bool) {
     }
 }
 
+fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{}", tag);
+    let close = format!("</{}>", tag);
+    let start = xml.find(&open)?;
+    let after_open = xml[start..].find('>')? + start + 1;
+    let end = xml[after_open..].find(&close)? + after_open;
+    Some(xml[after_open..end].trim().to_string())
+}
+
+fn find_upnp_control_url(desc_xml: &str, location_url: &str) -> Option<(String, String)> {
+    let service_types = [
+        "urn:schemas-upnp-org:service:WANIPConnection:2",
+        "urn:schemas-upnp-org:service:WANIPConnection:1",
+        "urn:schemas-upnp-org:service:WANPPPConnection:1",
+    ];
+    for chunk in desc_xml.split("<service>") {
+        let end_chunk = chunk.split("</service>").next().unwrap_or(chunk);
+        for st in &service_types {
+            if end_chunk.contains(st) {
+                if let Some(ctrl) = extract_xml_tag(end_chunk, "controlURL") {
+                    let full_ctrl = if ctrl.starts_with("http://") || ctrl.starts_with("https://") {
+                        ctrl
+                    } else if let Ok(base) = reqwest::Url::parse(location_url) {
+                        base.join(&ctrl).map(|u| u.to_string()).unwrap_or(ctrl)
+                    } else {
+                        ctrl
+                    };
+                    return Some(((*st).to_string(), full_ctrl));
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn send_upnp_add_mapping(
+    client: &reqwest::Client,
+    control_url: &str,
+    service_type: &str,
+    lan_ip: &str,
+    port: u16,
+    lease_secs: u32,
+) -> Result<(), String> {
+    let body = format!(
+        r#"<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:AddPortMapping xmlns:u="{service_type}">
+      <NewRemoteHost></NewRemoteHost>
+      <NewExternalPort>{port}</NewExternalPort>
+      <NewProtocol>TCP</NewProtocol>
+      <NewInternalPort>{port}</NewInternalPort>
+      <NewInternalClient>{lan_ip}</NewInternalClient>
+      <NewEnabled>1</NewEnabled>
+      <NewPortMappingDescription>RustDesk-STUN</NewPortMappingDescription>
+      <NewLeaseDuration>{lease_secs}</NewLeaseDuration>
+    </u:AddPortMapping>
+  </s:Body>
+</s:Envelope>"#
+    );
+    let soap_action = format!("\"{}#AddPortMapping\"", service_type);
+    let resp = client
+        .post(control_url)
+        .header("Content-Type", "text/xml; charset=\"utf-8\"")
+        .header("SOAPAction", soap_action)
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("SOAP error: {}", e))?;
+    let status = resp.status();
+    if status.is_success() {
+        Ok(())
+    } else {
+        let txt = resp.text().await.unwrap_or_default();
+        Err(format!("HTTP {} {}", status.as_u16(), txt.chars().take(120).collect::<String>()))
+    }
+}
+
+async fn try_upnp_map_port(local_port: u16) -> String {
+    let sock = match UdpSocket::bind("0.0.0.0:0").await {
+        Ok(s) => s,
+        Err(e) => return format!("未开启/不支持 (UDP bind: {})", e),
+    };
+    let targets = [
+        "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+        "urn:schemas-upnp-org:service:WANIPConnection:1",
+        "urn:schemas-upnp-org:service:WANPPPConnection:1",
+    ];
+    let mut locations = Vec::new();
+    let mcast: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250)), 1900);
+    for st in &targets {
+        let msg = format!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {}\r\n\r\n",
+            st
+        );
+        let _ = sock.send_to(msg.as_bytes(), mcast).await;
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+    let mut buf = [0u8; 2048];
+    while tokio::time::Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
+            Ok(Ok((n, _src))) => {
+                let txt = String::from_utf8_lossy(&buf[..n]);
+                for line in txt.lines() {
+                    if line.to_ascii_lowercase().starts_with("location:") {
+                        let loc = line["location:".len()..].trim().to_string();
+                        if !loc.is_empty() && !locations.contains(&loc) {
+                            locations.push(loc);
+                        }
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+
+    if locations.is_empty() {
+        return "未检测到路由器 UPnP（若无法直连请在路由器手动转发端口）".to_string();
+    }
+
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(3)).build() {
+        Ok(c) => c,
+        Err(e) => return format!("UPnP HTTP 初始化失败: {}", e),
+    };
+
+    for loc in locations {
+        let Ok(resp) = client.get(&loc).send().await else {
+            continue;
+        };
+        let Ok(xml) = resp.text().await else {
+            continue;
+        };
+        let Some((svc_type, ctrl_url)) = find_upnp_control_url(&xml, &loc) else {
+            continue;
+        };
+        // Determine exact LAN IP facing the router
+        let lan_ip = if let Ok(parsed) = reqwest::Url::parse(&loc) {
+            if let Some(host) = parsed.host_str() {
+                let port = parsed.port_or_known_default().unwrap_or(80);
+                if let Ok(udp_probe) = UdpSocket::bind("0.0.0.0:0").await {
+                    if udp_probe.connect((host, port)).await.is_ok() {
+                        udp_probe
+                            .local_addr()
+                            .map(|a| a.ip().to_string())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        if lan_ip.is_empty() {
+            continue;
+        }
+        match send_upnp_add_mapping(&client, &ctrl_url, &svc_type, &lan_ip, local_port, 3600).await {
+            Ok(_) => {
+                log::info!("[STUN] UPnP mapped TCP {} -> {}:{}", local_port, lan_ip, local_port);
+                return format!("ok: 已自动映射 ({} → {}:{})", local_port, lan_ip, local_port);
+            }
+            Err(e) => {
+                // Some routers only allow permanent lease (0)
+                if send_upnp_add_mapping(&client, &ctrl_url, &svc_type, &lan_ip, local_port, 0).await.is_ok() {
+                    log::info!("[STUN] UPnP mapped (permanent) TCP {} -> {}:{}", local_port, lan_ip, local_port);
+                    return format!("ok: 已自动映射 ({} → {}:{})", local_port, lan_ip, local_port);
+                }
+                log::warn!("[STUN] UPnP AddPortMapping failed ({}): {}", ctrl_url, e);
+                return format!("UPnP 映射失败: {}", e);
+            }
+        }
+    }
+
+    "未找到 UPnP IGD 网关服务（若无法直连请在路由器手动转发端口）".to_string()
+}
+
 pub async fn run_stun_keeper() {
     let mut last_nonce = Config::get_option(OPTION_STUN_REFRESH_NONCE);
     let mut last_published: Option<(String, u16)> = None;
@@ -527,9 +711,15 @@ pub async fn run_stun_keeper() {
             enabled: true,
             state: "probing".to_string(),
             local_port,
+            upnp_status: "正在探测 UPnP...".to_string(),
             ..Default::default()
         };
         save_status(&status);
+
+        // Best-effort UPnP IGD port mapping so OpenWrt/home routers with UPnP enabled
+        // forward WAN:local_port -> LAN:local_port automatically without manual rules.
+        let upnp_res = try_upnp_map_port(local_port).await;
+        status.upnp_status = upnp_res;
 
         match probe_tcp_stun(&servers, local_port).await {
             Ok((srv, mapped, mut stream)) => {
