@@ -159,8 +159,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Offset _actionLastPos = Offset.zero;
   bool _actionHasMoved = false;
   Timer? _anchorLongPressDotTimer;
+  Timer? _quickDotHideTimer;
   final RxBool _showRightQuickDot = false.obs;
   Timer? _quickDotDragTimer;
+  final RxBool _quickDotTouching = false.obs;
   bool _quickDotDragging = false;
   Offset _quickDotDownPos = Offset.zero;
   Offset _quickDotInitPos = Offset.zero;
@@ -520,6 +522,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
+  void _scheduleQuickDotAutoHide() {
+    _quickDotHideTimer?.cancel();
+    if (!_showRightQuickDot.value) return;
+    _quickDotHideTimer = Timer(const Duration(milliseconds: 500), () {
+      if (mounted && _anchorPointerId == null && !_quickDotTouching.value) {
+        _showRightQuickDot.value = false;
+      }
+    });
+  }
+
   void _resetLeftAnchorState() {
     _anchorLongPressDotTimer?.cancel();
     _anchorLongPressDotTimer = null;
@@ -538,6 +550,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _actionHasMoved = false;
     _anchorScrollX = 0;
     _anchorScrollY = 0;
+    if (_showRightQuickDot.value && !_quickDotTouching.value) {
+      _scheduleQuickDotAutoHide();
+    }
   }
 
   void _updateAnchorSwipeAction(Offset globalPos) {
@@ -1103,6 +1118,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _appListRefreshTimer?.cancel();
     _collapseLongPressTimer?.cancel();
     _anchorLongPressDotTimer?.cancel();
+    _quickDotHideTimer?.cancel();
     _quickDotDragTimer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
     SystemChrome.setPreferredOrientations([]);
@@ -2456,6 +2472,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     _anchorSwipeAction.value = '';
                     _isAnchorActive.value = true;
                     _anchorLongPressDotTimer?.cancel();
+                    _quickDotHideTimer?.cancel();
                     if (gFFI.ffiModel.rightQuickDotEnabled.value) {
                       _anchorLongPressDotTimer =
                           Timer(const Duration(seconds: 1), () {
@@ -2467,16 +2484,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             _anchorBoxSelectMode.value) {
                           return;
                         }
-                        _showRightQuickDot.value = !_showRightQuickDot.value;
+                        _quickDotHideTimer?.cancel();
+                        _showRightQuickDot.value = true;
                         HapticFeedback.mediumImpact();
-                        final isZh = localeName.startsWith('zh');
-                        BotToast.showText(
-                          text: _showRightQuickDot.value
-                              ? (isZh
-                                  ? '已开启右侧快捷圆点 (上:Home 下:End 左:后退，长按可拖动)'
-                                  : 'Right quick dot shown (U:Home D:End L:Back)')
-                              : (isZh ? '已隐藏右侧快捷圆点' : 'Right quick dot hidden'),
-                        );
                       });
                     }
                   } else if (_actionPointerId == null &&
@@ -5283,173 +5293,230 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           : defaultY;
 
       final action = _quickDotSwipeAction.value;
+      final touching = _quickDotTouching.value;
       final isZh = localeName.startsWith('zh');
-      String actionLabel = '';
-      IconData dotIcon = Icons.control_camera_rounded;
+
+      Widget hintPill(String text, bool active) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: active ? const Color(0xDD1976D2) : const Color(0xAA22262E),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: active ? Colors.white70 : Colors.white24,
+              width: 1,
+            ),
+          ),
+          child: Text(
+            text,
+            style: TextStyle(
+              color: active ? Colors.white : Colors.white70,
+              fontSize: 11,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              decoration: TextDecoration.none,
+            ),
+          ),
+        );
+      }
+
+      IconData dotIcon = Icons.circle_outlined;
       if (_quickDotDragging) {
         dotIcon = Icons.open_with_rounded;
-        actionLabel = isZh ? '拖动调整位置' : 'Drag to move';
       } else if (action == 'home') {
         dotIcon = Icons.vertical_align_top_rounded;
-        actionLabel = 'HOME';
       } else if (action == 'end') {
         dotIcon = Icons.vertical_align_bottom_rounded;
-        actionLabel = 'END';
       } else if (action == 'back') {
         dotIcon = Icons.arrow_back_rounded;
-        actionLabel = isZh ? '网页后退' : 'Back';
       }
 
       return Positioned(
-        left: curX,
-        top: curY,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (actionLabel.isNotEmpty)
-              Container(
-                margin: const EdgeInsets.only(right: 8),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xDD1976D2),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.white38, width: 1),
-                ),
-                child: Text(
-                  actionLabel,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    decoration: TextDecoration.none,
+        left: max(0.0, curX - 88.0),
+        top: max(0.0, curY - 40.0),
+        child: SizedBox(
+          width: 88.0 + dotSize + 8.0,
+          height: dotSize + 80.0,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              if (touching && _quickDotDragging)
+                Positioned(
+                  right: dotSize + 16.0,
+                  top: 40.0 + (dotSize - 26.0) / 2.0,
+                  child: IgnorePointer(
+                    child: hintPill(isZh ? '拖动调整位置' : 'Drag to move', true),
                   ),
                 ),
-              ),
-            Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (event) {
-                if (event.kind == PointerDeviceKind.mouse) return;
-                _quickDotDownPos = event.position;
-                _quickDotLastPos = event.position;
-                _quickDotInitPos = Offset(curX, curY);
-                _quickDotDragging = false;
-                _quickDotSwipeAction.value = '';
-                _quickDotDragTimer?.cancel();
-                _quickDotDragTimer =
-                    Timer(const Duration(milliseconds: 300), () {
-                  if (!mounted || _quickDotSwipeAction.value.isNotEmpty) {
-                    return;
-                  }
-                  if ((_quickDotLastPos - _quickDotDownPos).distance < 14.0) {
-                    _quickDotDragging = true;
-                    HapticFeedback.selectionClick();
-                    setState(() {});
-                  }
-                });
-              },
-              onPointerMove: (event) {
-                if (event.kind == PointerDeviceKind.mouse) return;
-                _quickDotLastPos = event.position;
-                final delta = event.position - _quickDotDownPos;
-                if (_quickDotDragging) {
-                  final nextX = (_quickDotInitPos.dx + delta.dx).clamp(8.0, maxX);
-                  final nextY = (_quickDotInitPos.dy + delta.dy).clamp(40.0, maxY);
-                  gFFI.ffiModel.rightQuickDotX.value = nextX;
-                  gFFI.ffiModel.rightQuickDotY.value = nextY;
-                  return;
-                }
-                if (delta.distance >= 20.0) {
-                  _quickDotDragTimer?.cancel();
-                  _quickDotDragTimer = null;
-                  if (delta.dy < -20.0 && delta.dy.abs() > delta.dx.abs()) {
-                    _quickDotSwipeAction.value = 'home';
-                  } else if (delta.dy > 20.0 && delta.dy.abs() > delta.dx.abs()) {
-                    _quickDotSwipeAction.value = 'end';
-                  } else if (delta.dx < -20.0 && delta.dx.abs() > delta.dy.abs()) {
-                    _quickDotSwipeAction.value = 'back';
-                  } else {
+              if (touching && !_quickDotDragging) ...[
+                Positioned(
+                  right: 8.0,
+                  top: 6.0,
+                  child: IgnorePointer(
+                    child: hintPill('↑ HOME', action == 'home'),
+                  ),
+                ),
+                Positioned(
+                  right: 8.0,
+                  bottom: 6.0,
+                  child: IgnorePointer(
+                    child: hintPill('↓ END', action == 'end'),
+                  ),
+                ),
+                Positioned(
+                  right: dotSize + 16.0,
+                  top: 40.0 + (dotSize - 26.0) / 2.0,
+                  child: IgnorePointer(
+                    child: hintPill(isZh ? '← 后退' : '← Back', action == 'back'),
+                  ),
+                ),
+              ],
+              Positioned(
+                right: 8.0,
+                top: 40.0,
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: (event) {
+                    if (event.kind == PointerDeviceKind.mouse) return;
+                    _quickDotHideTimer?.cancel();
+                    _quickDotTouching.value = true;
+                    _quickDotDownPos = event.position;
+                    _quickDotLastPos = event.position;
+                    _quickDotInitPos = Offset(curX, curY);
+                    _quickDotDragging = false;
                     _quickDotSwipeAction.value = '';
-                  }
-                }
-              },
-              onPointerUp: (event) {
-                if (event.kind == PointerDeviceKind.mouse) return;
-                _quickDotDragTimer?.cancel();
-                _quickDotDragTimer = null;
-                if (_quickDotDragging) {
-                  _quickDotDragging = false;
-                  gFFI.ffiModel.saveRightQuickDotPos(
-                    gFFI.ffiModel.rightQuickDotX.value >= 0
-                        ? gFFI.ffiModel.rightQuickDotX.value
-                        : curX,
-                    gFFI.ffiModel.rightQuickDotY.value >= 0
-                        ? gFFI.ffiModel.rightQuickDotY.value
-                        : curY,
-                  );
-                  setState(() {});
-                  return;
-                }
-                final act = _quickDotSwipeAction.value;
-                _quickDotSwipeAction.value = '';
-                if (act.isEmpty) return;
-                if (!gFFI.inputModel.keyboardPerm ||
-                    gFFI.inputModel.isViewCamera) {
-                  return;
-                }
-                if (act == 'home') {
-                  gFFI.inputModel.inputKey('VK_HOME');
-                } else if (act == 'end') {
-                  gFFI.inputModel.inputKey('VK_END');
-                } else if (act == 'back') {
-                  bind.sessionInputKey(
-                    sessionId: gFFI.sessionId,
-                    name: 'VK_LEFT',
-                    down: false,
-                    press: true,
-                    alt: true,
-                    ctrl: false,
-                    shift: false,
-                    command: false,
-                  );
-                }
-              },
-              onPointerCancel: (event) {
-                _quickDotDragTimer?.cancel();
-                _quickDotDragTimer = null;
-                _quickDotDragging = false;
-                _quickDotSwipeAction.value = '';
-              },
-              child: Container(
-                width: dotSize,
-                height: dotSize,
-                decoration: BoxDecoration(
-                  color: (action.isNotEmpty || _quickDotDragging)
-                      ? const Color(0xCC1976D2)
-                      : const Color(0x99181C24),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: (action.isNotEmpty || _quickDotDragging)
-                        ? Colors.cyanAccent
-                        : const Color(0x8800E5FF),
-                    width: 1.6,
-                  ),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Colors.black45,
-                      blurRadius: 8,
-                      offset: Offset(0, 2),
+                    _quickDotDragTimer?.cancel();
+                    _quickDotDragTimer =
+                        Timer(const Duration(seconds: 3), () {
+                      if (!mounted ||
+                          !_quickDotTouching.value ||
+                          _quickDotSwipeAction.value.isNotEmpty) {
+                        return;
+                      }
+                      if ((_quickDotLastPos - _quickDotDownPos).distance < 14.0) {
+                        _quickDotDragging = true;
+                        HapticFeedback.mediumImpact();
+                        setState(() {});
+                      }
+                    });
+                  },
+                  onPointerMove: (event) {
+                    if (event.kind == PointerDeviceKind.mouse) return;
+                    _quickDotLastPos = event.position;
+                    final delta = event.position - _quickDotDownPos;
+                    if (_quickDotDragging) {
+                      final nextX =
+                          (_quickDotInitPos.dx + delta.dx).clamp(8.0, maxX);
+                      final nextY =
+                          (_quickDotInitPos.dy + delta.dy).clamp(40.0, maxY);
+                      gFFI.ffiModel.rightQuickDotX.value = nextX;
+                      gFFI.ffiModel.rightQuickDotY.value = nextY;
+                      return;
+                    }
+                    if (delta.distance >= 20.0) {
+                      _quickDotDragTimer?.cancel();
+                      _quickDotDragTimer = null;
+                      if (delta.dy < -20.0 && delta.dy.abs() > delta.dx.abs()) {
+                        _quickDotSwipeAction.value = 'home';
+                      } else if (delta.dy > 20.0 &&
+                          delta.dy.abs() > delta.dx.abs()) {
+                        _quickDotSwipeAction.value = 'end';
+                      } else if (delta.dx < -20.0 &&
+                          delta.dx.abs() > delta.dy.abs()) {
+                        _quickDotSwipeAction.value = 'back';
+                      } else {
+                        _quickDotSwipeAction.value = '';
+                      }
+                    }
+                  },
+                  onPointerUp: (event) {
+                    if (event.kind == PointerDeviceKind.mouse) return;
+                    _quickDotDragTimer?.cancel();
+                    _quickDotDragTimer = null;
+                    _quickDotTouching.value = false;
+                    if (_quickDotDragging) {
+                      _quickDotDragging = false;
+                      gFFI.ffiModel.saveRightQuickDotPos(
+                        gFFI.ffiModel.rightQuickDotX.value >= 0
+                            ? gFFI.ffiModel.rightQuickDotX.value
+                            : curX,
+                        gFFI.ffiModel.rightQuickDotY.value >= 0
+                            ? gFFI.ffiModel.rightQuickDotY.value
+                            : curY,
+                      );
+                      setState(() {});
+                      if (_anchorPointerId == null) {
+                        _scheduleQuickDotAutoHide();
+                      }
+                      return;
+                    }
+                    final act = _quickDotSwipeAction.value;
+                    _quickDotSwipeAction.value = '';
+                    if (act.isNotEmpty &&
+                        gFFI.inputModel.keyboardPerm &&
+                        !gFFI.inputModel.isViewCamera) {
+                      if (act == 'home') {
+                        gFFI.inputModel.inputKey('VK_HOME');
+                      } else if (act == 'end') {
+                        gFFI.inputModel.inputKey('VK_END');
+                      } else if (act == 'back') {
+                        bind.sessionInputKey(
+                          sessionId: gFFI.sessionId,
+                          name: 'VK_LEFT',
+                          down: false,
+                          press: true,
+                          alt: true,
+                          ctrl: false,
+                          shift: false,
+                          command: false,
+                        );
+                      }
+                    }
+                    if (_anchorPointerId == null) {
+                      _scheduleQuickDotAutoHide();
+                    }
+                  },
+                  onPointerCancel: (event) {
+                    _quickDotDragTimer?.cancel();
+                    _quickDotDragTimer = null;
+                    _quickDotTouching.value = false;
+                    _quickDotDragging = false;
+                    _quickDotSwipeAction.value = '';
+                    if (_anchorPointerId == null) {
+                      _scheduleQuickDotAutoHide();
+                    }
+                  },
+                  child: Container(
+                    width: dotSize,
+                    height: dotSize,
+                    decoration: BoxDecoration(
+                      color: (action.isNotEmpty || _quickDotDragging)
+                          ? const Color(0xBBFFFFFF)
+                          : const Color(0x55FFFFFF),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: const Color(0xAAFFFFFF),
+                        width: 1.5,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Colors.black26,
+                          blurRadius: 8,
+                          offset: Offset(0, 2),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                child: Icon(
-                  dotIcon,
-                  color: Colors.white,
-                  size: 22,
+                    child: Icon(
+                      dotIcon,
+                      color: (action.isNotEmpty || _quickDotDragging)
+                          ? const Color(0xFF1976D2)
+                          : Colors.white,
+                      size: 22,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     });
