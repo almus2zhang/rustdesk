@@ -112,6 +112,10 @@ jobs:
       # https://github.com/flutter/flutter/issues/155685
       - name: Replace engine with rustdesk custom flutter engine
         run: |
+          if ($env:FLUTTER_ROOT -and (Test-Path "$env:FLUTTER_ROOT\bin")) {
+            $env:PATH = "$env:FLUTTER_ROOT\bin;$env:PATH"
+            "$env:FLUTTER_ROOT\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
           flutter doctor -v
           flutter precache --windows
           for ($i = 0; $i -lt 5; $i++) {
