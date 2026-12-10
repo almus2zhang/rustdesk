@@ -2261,6 +2261,48 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                 ),
               if (!isWeb) divider,
               if (!isWeb)
+                Builder(
+                  builder: (_) {
+                    final curTarget =
+                        bind.mainGetOptionSync(key: 'web-avi-target').trim();
+                    String targetLabel = '默认（主显示器）';
+                    if (curTarget.startsWith('display:')) {
+                      final idxStr = curTarget.substring('display:'.length);
+                      final idx = (int.tryParse(idxStr) ?? 0) + 1;
+                      targetLabel = '指定分屏: 显示器 $idx';
+                    } else if (curTarget.startsWith('window:')) {
+                      final rest = curTarget.substring('window:'.length);
+                      final parts = rest.split('|');
+                      final proc = parts.length > 1 && parts[1].isNotEmpty
+                          ? parts[1]
+                          : parts[0];
+                      targetLabel = '指定程序窗口: $proc';
+                    }
+                    return listTile(
+                      icon: Icons.desktop_windows_outlined,
+                      title: 'AVI 显示目标（分屏 / 程序窗口）',
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 200),
+                            child: Text(
+                              targetLabel,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: _kContentFontSize,
+                                  color: Colors.grey),
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right),
+                        ],
+                      ),
+                      onTap: locked ? null : () => _showWebAviTargetDialog(context),
+                    );
+                  },
+                ),
+              if (!isWeb) divider,
+              if (!isWeb)
                 listTile(
                   icon: Icons.mark_email_read_outlined,
                   title: 'Web 邮件授权（发送授权链接替代弹窗）',
@@ -3102,6 +3144,96 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
         ),
       ],
     );
+  }
+
+  void _showWebAviTargetDialog(BuildContext context) {
+    final raw = bind.mainGetCommonSync(key: 'avi-target-candidates');
+    List<dynamic> displays = [];
+    List<dynamic> windows = [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        displays = (decoded['displays'] as List?) ?? [];
+        windows = (decoded['windows'] as List?) ?? [];
+      }
+    } catch (_) {}
+
+    var selected = bind.mainGetOptionSync(key: 'web-avi-target').trim();
+
+    gFFI.dialogManager.show((setDialogState, close, ctx) {
+      return CustomAlertDialog(
+        title: const Text('选择 AVI 显示目标（被控端）'),
+        content: SizedBox(
+          width: 480,
+          height: 380,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                RadioListTile<String>(
+                  dense: true,
+                  title: const Text('默认（主显示器）'),
+                  value: '',
+                  groupValue: selected,
+                  onChanged: (v) => setDialogState(() => selected = v ?? ''),
+                ),
+                if (displays.isNotEmpty) ...[
+                  const Padding(
+                    padding: EdgeInsets.only(left: 16, top: 6, bottom: 2),
+                    child: Text('分屏 / 显示器',
+                        style: TextStyle(fontSize: 12, color: Colors.grey)),
+                  ),
+                  for (final d in displays)
+                    if (d is Map)
+                      RadioListTile<String>(
+                        dense: true,
+                        title: Text(
+                          '显示器 ${(d['idx'] ?? 0) + 1} (${d['w']}x${d['h']}${d['primary'] == true ? " 主屏" : ""})',
+                        ),
+                        subtitle: Text('${d['name'] ?? ""}'),
+                        value: 'display:${d['idx'] ?? 0}',
+                        groupValue: selected,
+                        onChanged: (v) =>
+                            setDialogState(() => selected = v ?? ''),
+                      ),
+                ],
+                if (windows.isNotEmpty) ...[
+                  const Padding(
+                    padding: EdgeInsets.only(left: 16, top: 8, bottom: 2),
+                    child: Text('程序窗口',
+                        style: TextStyle(fontSize: 12, color: Colors.grey)),
+                  ),
+                  for (final w in windows)
+                    if (w is Map)
+                      RadioListTile<String>(
+                        dense: true,
+                        title: Text(
+                          '${(w['title'] ?? '').toString().isNotEmpty ? w['title'] : w['name']}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text('${w['name'] ?? ""}'),
+                        value: 'window:${w['hwnd']}|${w['name'] ?? ""}',
+                        groupValue: selected,
+                        onChanged: (v) =>
+                            setDialogState(() => selected = v ?? ''),
+                      ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          dialogButton('Cancel', onPressed: close, isOutline: true),
+          dialogButton('OK', onPressed: () async {
+            await bind.mainSetOption(key: 'web-avi-target', value: selected);
+            close();
+            setState(() {});
+          }),
+        ],
+      );
+    });
   }
 
   void _showStunKeepaliveDialog(BuildContext context) {

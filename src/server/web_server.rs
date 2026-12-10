@@ -3456,6 +3456,135 @@ fn draw_cursor_on_rgb(rgb: &mut [u8], w: usize, h: usize, cx: i32, cy: i32) {
     }
 }
 
+fn resolve_avi_window_hwnd(spec: &str, cached_hwnd: &mut usize) -> usize {
+    let rest = spec.strip_prefix("window:").unwrap_or("").trim();
+    let (hwnd_str, proc_name) = match rest.split_once('|') {
+        Some((h, n)) => (h.trim(), n.trim()),
+        None => (rest, ""),
+    };
+    let parsed_hwnd = hwnd_str.parse::<usize>().unwrap_or(0);
+    if *cached_hwnd != 0 {
+        return *cached_hwnd;
+    }
+    if parsed_hwnd != 0 {
+        let list = crate::platform::get_app_window_list();
+        if list.iter().any(|w| w.hwnd == parsed_hwnd) {
+            *cached_hwnd = parsed_hwnd;
+            return parsed_hwnd;
+        }
+        if !proc_name.is_empty() {
+            if let Some(found) = list
+                .iter()
+                .find(|w| w.name.eq_ignore_ascii_case(proc_name))
+            {
+                *cached_hwnd = found.hwnd;
+                return found.hwnd;
+            }
+        }
+        return parsed_hwnd;
+    }
+    if !proc_name.is_empty() {
+        let list = crate::platform::get_app_window_list();
+        if let Some(found) = list
+            .iter()
+            .find(|w| w.name.eq_ignore_ascii_case(proc_name))
+        {
+            *cached_hwnd = found.hwnd;
+            return found.hwnd;
+        }
+    }
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_and_send_avi_frame(
+    bgra: &[u8],
+    w: usize,
+    h: usize,
+    stride: usize,
+    disp_ox: i32,
+    disp_oy: i32,
+    quality: u8,
+    scale: f32,
+    show_cursor: bool,
+    stream_key: &[u8; 32],
+    last_hash: &mut u64,
+    last_sent: &mut Instant,
+    seq: &mut u32,
+    rgb_buf: &mut Vec<u8>,
+    jpg_buf: &mut Vec<u8>,
+    tx: &mpsc::Sender<Vec<u8>>,
+) -> bool {
+    let cursor_pos = if show_cursor { crate::get_cursor_pos() } else { None };
+    let mut cur_hash = fast_sample_hash(bgra);
+    if let Some((cx, cy)) = cursor_pos {
+        cur_hash ^= ((cx as u64) << 32) ^ (cy as u64 & 0xffff_ffff);
+    }
+    let unchanged = cur_hash == *last_hash && last_sent.elapsed() < Duration::from_secs(2);
+    if unchanged {
+        std::thread::sleep(Duration::from_millis(10));
+        return true;
+    }
+    if cur_hash == *last_hash {
+        let mut ka = Vec::with_capacity(12);
+        ka.extend_from_slice(&0u16.to_le_bytes());
+        ka.extend_from_slice(&0u16.to_le_bytes());
+        ka.extend_from_slice(&0u32.to_le_bytes());
+        ka.extend_from_slice(&seq.to_le_bytes());
+        *seq = seq.wrapping_add(1);
+        *last_sent = Instant::now();
+        return tx.blocking_send(ka).is_ok();
+    }
+
+    *last_hash = cur_hash;
+    let out_w = ((w as f32 * scale).round() as usize).max(160).min(w);
+    let out_h = ((h as f32 * scale).round() as usize).max(90).min(h);
+    rgb_buf.resize(out_w * out_h * 3, 0);
+
+    for dy in 0..out_h {
+        let sy = (dy * h) / out_h;
+        let row_off = sy * stride;
+        let dst_row = dy * out_w * 3;
+        for dx in 0..out_w {
+            let sx = (dx * w) / out_w;
+            let s_off = row_off + sx * 4;
+            let d_off = dst_row + dx * 3;
+            rgb_buf[d_off] = bgra[s_off + 2];
+            rgb_buf[d_off + 1] = bgra[s_off + 1];
+            rgb_buf[d_off + 2] = bgra[s_off];
+        }
+    }
+
+    if let Some((cx, cy)) = cursor_pos {
+        let rx = ((cx - disp_ox) as isize * out_w as isize / w as isize) as i32;
+        let ry = ((cy - disp_oy) as isize * out_h as isize / h as isize) as i32;
+        draw_cursor_on_rgb(rgb_buf, out_w, out_h, rx, ry);
+    }
+
+    jpg_buf.clear();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut *jpg_buf, quality);
+    if enc
+        .encode(rgb_buf, out_w as u32, out_h as u32, image::ColorType::Rgb8)
+        .is_err()
+    {
+        return true;
+    }
+
+    let mut nonce = [0u8; 12];
+    nonce[0..4].copy_from_slice(&seq.to_le_bytes());
+    chacha20_xor_in_place(stream_key, &nonce, jpg_buf);
+
+    let mut pkt = Vec::with_capacity(12 + jpg_buf.len());
+    pkt.extend_from_slice(&(out_w as u16).to_le_bytes());
+    pkt.extend_from_slice(&(out_h as u16).to_le_bytes());
+    pkt.extend_from_slice(&(jpg_buf.len() as u32).to_le_bytes());
+    pkt.extend_from_slice(&seq.to_le_bytes());
+    pkt.extend_from_slice(jpg_buf);
+    *seq = seq.wrapping_add(1);
+    *last_sent = Instant::now();
+    tx.blocking_send(pkt).is_ok()
+}
+
 fn capture_loop(
     fps: u64,
     quality: u8,
@@ -3466,32 +3595,6 @@ fn capture_loop(
     stop: Arc<AtomicBool>,
 ) {
     use scrap::{TraitCapturer, TraitPixelBuffer};
-    let mut displays = match scrap::Display::all() {
-        Ok(d) => d,
-        Err(e) => {
-            log::warn!("Web AVI Display::all failed: {}", e);
-            return;
-        }
-    };
-    if displays.is_empty() {
-        log::warn!("Web AVI Display::all returned 0 displays");
-        return;
-    }
-    let idx = displays.iter().position(|d| d.is_primary()).unwrap_or(0);
-    let display = displays.remove(idx);
-    let disp_w = display.width() as i32;
-    let disp_h = display.height() as i32;
-    let (disp_ox, disp_oy) = display.origin();
-    *DISPLAY_SIZE.lock().unwrap() = (disp_w, disp_h);
-
-    let mut capturer = match scrap::Capturer::new(display) {
-        Ok(c) => c,
-        Err(e) => {
-            log::warn!("Web AVI Capturer::new failed: {}", e);
-            return;
-        }
-    };
-
     let interval = Duration::from_millis((1000 / fps).max(10));
     let mut last_hash: u64 = 0;
     let mut last_sent = Instant::now() - Duration::from_secs(10);
@@ -3500,107 +3603,140 @@ fn capture_loop(
     let mut jpg_buf: Vec<u8> = Vec::new();
 
     while !stop.load(Ordering::SeqCst) {
-        let frame_start = Instant::now();
-        match capturer.frame(interval) {
-            Ok(frame) if frame.valid() => {
-                let scrap::Frame::PixelBuffer(pixbuf) = frame else {
-                    continue;
-                };
-                let w = pixbuf.width();
-                let h = pixbuf.height();
-                let Some(&stride) = pixbuf.stride().first() else {
-                    continue;
-                };
-                if w == 0 || h == 0 || stride < w * 4 {
-                    continue;
-                }
-                let bgra = pixbuf.data();
-                let cursor_pos = if show_cursor { crate::get_cursor_pos() } else { None };
-                let mut cur_hash = fast_sample_hash(bgra);
-                if let Some((cx, cy)) = cursor_pos {
-                    cur_hash ^= ((cx as u64) << 32) ^ (cy as u64 & 0xffff_ffff);
-                }
-                let unchanged = cur_hash == last_hash && last_sent.elapsed() < Duration::from_secs(2);
-                if unchanged {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
-                }
-                if cur_hash == last_hash {
-                    // Send keepalive packet
-                    let mut ka = Vec::with_capacity(12);
-                    ka.extend_from_slice(&0u16.to_le_bytes());
-                    ka.extend_from_slice(&0u16.to_le_bytes());
-                    ka.extend_from_slice(&0u32.to_le_bytes());
-                    ka.extend_from_slice(&seq.to_le_bytes());
-                    seq = seq.wrapping_add(1);
-                    last_sent = Instant::now();
-                    if tx.blocking_send(ka).is_err() {
-                        break;
-                    }
-                    continue;
-                }
-
-                last_hash = cur_hash;
-                let out_w = ((w as f32 * scale).round() as usize).max(160).min(w);
-                let out_h = ((h as f32 * scale).round() as usize).max(90).min(h);
-                rgb_buf.resize(out_w * out_h * 3, 0);
-
-                for dy in 0..out_h {
-                    let sy = (dy * h) / out_h;
-                    let row_off = sy * stride;
-                    let dst_row = dy * out_w * 3;
-                    for dx in 0..out_w {
-                        let sx = (dx * w) / out_w;
-                        let s_off = row_off + sx * 4;
-                        let d_off = dst_row + dx * 3;
-                        rgb_buf[d_off] = bgra[s_off + 2];
-                        rgb_buf[d_off + 1] = bgra[s_off + 1];
-                        rgb_buf[d_off + 2] = bgra[s_off];
-                    }
-                }
-
-                if let Some((cx, cy)) = cursor_pos {
-                    let rx = ((cx - disp_ox) as isize * out_w as isize / w as isize) as i32;
-                    let ry = ((cy - disp_oy) as isize * out_h as isize / h as isize) as i32;
-                    draw_cursor_on_rgb(&mut rgb_buf, out_w, out_h, rx, ry);
-                }
-
-                jpg_buf.clear();
-                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg_buf, quality);
-                if enc
-                    .encode(&rgb_buf, out_w as u32, out_h as u32, image::ColorType::Rgb8)
-                    .is_err()
-                {
-                    continue;
-                }
-
-                let mut nonce = [0u8; 12];
-                nonce[0..4].copy_from_slice(&seq.to_le_bytes());
-                chacha20_xor_in_place(&stream_key, &nonce, &mut jpg_buf);
-
-                let mut pkt = Vec::with_capacity(12 + jpg_buf.len());
-                pkt.extend_from_slice(&(out_w as u16).to_le_bytes());
-                pkt.extend_from_slice(&(out_h as u16).to_le_bytes());
-                pkt.extend_from_slice(&(jpg_buf.len() as u32).to_le_bytes());
-                pkt.extend_from_slice(&seq.to_le_bytes());
-                pkt.extend_from_slice(&jpg_buf);
-                seq = seq.wrapping_add(1);
-                last_sent = Instant::now();
-
-                if tx.blocking_send(pkt).is_err() {
+        let target_cfg = Config::get_option("web-avi-target").trim().to_string();
+        if target_cfg.starts_with("window:") {
+            let mut cached_hwnd = 0usize;
+            while !stop.load(Ordering::SeqCst) {
+                if Config::get_option("web-avi-target").trim() != target_cfg {
                     break;
                 }
+                let frame_start = Instant::now();
+                let hwnd = resolve_avi_window_hwnd(&target_cfg, &mut cached_hwnd);
+                if hwnd != 0 {
+                    if let Some((wx, wy, w, h, bgra)) =
+                        crate::platform::capture_window_bitmap(hwnd, true)
+                    {
+                        *DISPLAY_SIZE.lock().unwrap() = (w as i32, h as i32);
+                        if !encode_and_send_avi_frame(
+                            &bgra,
+                            w,
+                            h,
+                            w * 4,
+                            wx,
+                            wy,
+                            quality,
+                            scale,
+                            show_cursor,
+                            &stream_key,
+                            &mut last_hash,
+                            &mut last_sent,
+                            &mut seq,
+                            &mut rgb_buf,
+                            &mut jpg_buf,
+                            &tx,
+                        ) {
+                            return;
+                        }
+                    } else {
+                        cached_hwnd = 0;
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                let elapsed = frame_start.elapsed();
+                if elapsed < interval {
+                    std::thread::sleep(interval - elapsed);
+                }
             }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(e) => {
-                log::warn!("Web AVI capture error: {}", e);
-                std::thread::sleep(Duration::from_millis(200));
-            }
+            continue;
         }
-        let elapsed = frame_start.elapsed();
-        if elapsed < interval {
-            std::thread::sleep(interval - elapsed);
+
+        let mut displays = match scrap::Display::all() {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("Web AVI Display::all failed: {}", e);
+                return;
+            }
+        };
+        if displays.is_empty() {
+            log::warn!("Web AVI Display::all returned 0 displays");
+            return;
+        }
+        let idx = if let Some(idx_str) = target_cfg.strip_prefix("display:") {
+            idx_str
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(0)
+                .min(displays.len().saturating_sub(1))
+        } else {
+            displays.iter().position(|d| d.is_primary()).unwrap_or(0)
+        };
+        let display = displays.remove(idx);
+        let disp_w = display.width() as i32;
+        let disp_h = display.height() as i32;
+        let (disp_ox, disp_oy) = display.origin();
+        *DISPLAY_SIZE.lock().unwrap() = (disp_w, disp_h);
+
+        let mut capturer = match scrap::Capturer::new(display) {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("Web AVI Capturer::new failed: {}", e);
+                return;
+            }
+        };
+
+        while !stop.load(Ordering::SeqCst) {
+            if Config::get_option("web-avi-target").trim() != target_cfg {
+                break;
+            }
+            let frame_start = Instant::now();
+            match capturer.frame(interval) {
+                Ok(frame) if frame.valid() => {
+                    let scrap::Frame::PixelBuffer(pixbuf) = frame else {
+                        continue;
+                    };
+                    let w = pixbuf.width();
+                    let h = pixbuf.height();
+                    let Some(&stride) = pixbuf.stride().first() else {
+                        continue;
+                    };
+                    if w == 0 || h == 0 || stride < w * 4 {
+                        continue;
+                    }
+                    let bgra = pixbuf.data();
+                    if !encode_and_send_avi_frame(
+                        bgra,
+                        w,
+                        h,
+                        stride,
+                        disp_ox,
+                        disp_oy,
+                        quality,
+                        scale,
+                        show_cursor,
+                        &stream_key,
+                        &mut last_hash,
+                        &mut last_sent,
+                        &mut seq,
+                        &mut rgb_buf,
+                        &mut jpg_buf,
+                        &tx,
+                    ) {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    log::warn!("Web AVI capture error: {}", e);
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            let elapsed = frame_start.elapsed();
+            if elapsed < interval {
+                std::thread::sleep(interval - elapsed);
+            }
         }
     }
 }

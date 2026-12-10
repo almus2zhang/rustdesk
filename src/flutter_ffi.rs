@@ -3024,6 +3024,41 @@ pub fn main_get_common(key: String) -> String {
         return crate::stun_nat::test_webhook_now();
         #[cfg(any(target_os = "android", target_os = "ios"))]
         return "error:Not supported on mobile".to_owned();
+    } else if key == "avi-target-candidates" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let displays: Vec<serde_json::Value> = scrap::Display::all()
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    serde_json::json!({
+                        "idx": i,
+                        "name": d.name(),
+                        "w": d.width(),
+                        "h": d.height(),
+                        "primary": d.is_primary(),
+                    })
+                })
+                .collect();
+            let windows: Vec<serde_json::Value> = crate::platform::get_app_window_list()
+                .into_iter()
+                .map(|w| {
+                    serde_json::json!({
+                        "hwnd": w.hwnd,
+                        "name": w.name,
+                        "title": w.title,
+                    })
+                })
+                .collect();
+            return serde_json::json!({
+                "displays": displays,
+                "windows": windows,
+            })
+            .to_string();
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "{}".to_owned();
     } else if key == "share-cache-dir" {
         #[cfg(target_os = "windows")]
         return crate::platform::get_share_cache_dir()
