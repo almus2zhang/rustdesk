@@ -2663,6 +2663,53 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
     return {};
   }
 
+  String _resolveStunDisplayAddress({
+    required String whUrl,
+    required String whBody,
+    required String customDisplayUrl,
+    required String publicIp,
+    required dynamic publicPort,
+  }) {
+    final trimmedUrl = whUrl.trim();
+    if (trimmedUrl.isEmpty) return '';
+
+    Map<String, dynamic> bodyMap = {};
+    try {
+      final decoded = jsonDecode(whBody);
+      if (decoded is Map<String, dynamic>) {
+        bodyMap = decoded;
+      }
+    } catch (_) {}
+
+    if (trimmedUrl.toLowerCase().contains('lanjmp.com')) {
+      var channelId = (bodyMap['channel_id'] ?? '').toString().trim();
+      if (channelId.isEmpty) {
+        final m = RegExp(r'"channel_id"\s*:\s*"([^"]*)"').firstMatch(whBody);
+        if (m != null) {
+          channelId = (m.group(1) ?? '').trim();
+        }
+      }
+      if (channelId.isNotEmpty && channelId != '通道 id') {
+        return 'https://lanjmp.com/$channelId';
+      }
+      return '';
+    }
+
+    var tpl = customDisplayUrl.trim();
+    if (tpl.isEmpty) return '';
+    if (publicIp.isNotEmpty) {
+      tpl = tpl.replaceAll('{ip}', publicIp);
+    }
+    final portStr = publicPort?.toString() ?? '';
+    if (portStr.isNotEmpty && portStr != '0') {
+      tpl = tpl.replaceAll('{port}', portStr);
+    }
+    bodyMap.forEach((k, v) {
+      tpl = tpl.replaceAll('{$k}', v?.toString().trim() ?? '');
+    });
+    return tpl;
+  }
+
   Widget stunTraversalCard(BuildContext context) {
     final stunEnabled = bind.mainGetOptionSync(key: 'stun-enabled') == 'Y';
     final statusMap = _readStunStatus();
@@ -2681,6 +2728,16 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
     final whEnabled = bind.mainGetOptionSync(key: 'stun-webhook-enabled') == 'Y';
     final whMethod = bind.mainGetOptionSync(key: 'stun-webhook-method').trim();
     final whUrl = bind.mainGetOptionSync(key: 'stun-webhook-url').trim();
+    final whBody = bind.mainGetOptionSync(key: 'stun-webhook-body');
+    final whDisplayUrl =
+        bind.mainGetOptionSync(key: 'stun-webhook-display-url').trim();
+    final resolvedDisplayAddr = _resolveStunDisplayAddress(
+      whUrl: whUrl,
+      whBody: whBody,
+      customDisplayUrl: whDisplayUrl,
+      publicIp: publicIp,
+      publicPort: publicPort,
+    );
 
     String stateLabel;
     Color stateColor;
@@ -2703,6 +2760,41 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
 
     return _Card(
       title: 'STUN 内网穿透',
+      title_suffix: resolvedDisplayAddr.isNotEmpty
+          ? [
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    InkWell(
+                      onTap: () => launchUrlString(resolvedDisplayAddr),
+                      child: Text(
+                        resolvedDisplayAddr,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: _accentColor,
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      icon: const Icon(Icons.copy, size: 15),
+                      tooltip: '复制地址',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      onPressed: () {
+                        Clipboard.setData(
+                            ClipboardData(text: resolvedDisplayAddr));
+                        showToast('已复制 $resolvedDisplayAddr');
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ]
+          : null,
       children: [
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2980,6 +3072,8 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
         text: bind.mainGetOptionSync(key: 'stun-webhook-url').trim());
     final bodyCtrl = TextEditingController(
         text: bind.mainGetOptionSync(key: 'stun-webhook-body'));
+    final displayUrlCtrl = TextEditingController(
+        text: bind.mainGetOptionSync(key: 'stun-webhook-display-url').trim());
     var testResult = '';
     var testing = false;
 
@@ -3076,6 +3170,15 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                     border: OutlineInputBorder(),
                   ),
                 ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: displayUrlCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '展示地址（非 lanjmp 时填写，如 https://a.b.c/{user}/{id}）',
+                    hintText: 'lanjmp 自动使用 https://lanjmp.com/{channel_id}；其他支持 {ip}/{port} 及请求体字段',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
                 if (testResult.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(
@@ -3110,6 +3213,9 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                         key: 'stun-webhook-url', value: urlCtrl.text.trim());
                     await bind.mainSetOption(
                         key: 'stun-webhook-body', value: bodyCtrl.text);
+                    await bind.mainSetOption(
+                        key: 'stun-webhook-display-url',
+                        value: displayUrlCtrl.text.trim());
                     final res =
                         bind.mainGetCommonSync(key: 'stun-test-webhook');
                     setDialogState(() {
@@ -3130,6 +3236,9 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                 key: 'stun-webhook-url', value: urlCtrl.text.trim());
             await bind.mainSetOption(
                 key: 'stun-webhook-body', value: bodyCtrl.text);
+            await bind.mainSetOption(
+                key: 'stun-webhook-display-url',
+                value: displayUrlCtrl.text.trim());
             await bind.mainSetOption(
                 key: 'stun-refresh-nonce',
                 value: DateTime.now().millisecondsSinceEpoch.toString());
