@@ -137,6 +137,8 @@ typedef struct _FORMAT_IDS FORMAT_IDS;
 
 #define TAG "windows"
 
+extern void cliprdr_log_info(const char *msg);
+
 #ifdef WITH_DEBUG_CLIPRDR
 #define DEBUG_CLIPRDR(fmt, ...)                                                                  \
 	fprintf(stderr, "DEBUG %s[%d] %s() " fmt "\n", __FILE__, __LINE__, __func__, ##__VA_ARGS__); \
@@ -643,6 +645,7 @@ static CliprdrStream *CliprdrStream_New(UINT32 connID, ULONG index, void *pData,
 
 	if (!success)
 	{
+		cliprdr_log_info("CliprdrStream_New failed (!success)");
 		CliprdrStream_Delete(instance);
 		instance = NULL;
 	}
@@ -758,6 +761,7 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 
 	// If `Ctrl+C` is not pressed yet, do not handle the file paste, and empty the clipboard.
 	if (!clipboard->copied) {
+		cliprdr_log_info("GetData failed: !clipboard->copied");
 		if (try_open_clipboard(clipboard->hwnd)) {
 			EmptyClipboard();
 			CloseClipboard();
@@ -782,10 +786,12 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 		// FIXME: origin code may be failed here???
 		if (cliprdr_send_data_request(instance->m_connID, clipboard, instance->m_pFormatEtc[idx].cfFormat) != 0)
 		{
+			cliprdr_log_info("GetData(FGDW): cliprdr_send_data_request failed");
 			return E_UNEXPECTED;
 		}
 		if (!clipboard->hmem)
 		{
+			cliprdr_log_info("GetData(FGDW): !clipboard->hmem");
 			return E_UNEXPECTED;
 		}
 
@@ -812,7 +818,10 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 							(IStream *)CliprdrStream_New(instance->m_connID, i, clipboard, &dsc->fgd[i]);
 
 						if (!instance->m_pStream[i])
+						{
+							cliprdr_log_info("GetData(FGDW): CliprdrStream_New returned NULL");
 							return E_OUTOFMEMORY;
+						}
 					}
 				}
 			}
@@ -820,6 +829,7 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 
 		if (!instance->m_pStream)
 		{
+			cliprdr_log_info("GetData(FGDW): !instance->m_pStream");
 			if (clipboard->hmem)
 			{
 				GlobalFree(clipboard->hmem);
@@ -829,6 +839,7 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 			pMedium->hGlobal = NULL;
 			return E_OUTOFMEMORY;
 		}
+		cliprdr_log_info("GetData(FGDW): S_OK");
 	}
 	else if (instance->m_pFormatEtc[idx].cfFormat == RegisterClipboardFormat(CFSTR_FILECONTENTS))
 	{
@@ -836,9 +847,13 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 		{
 			pMedium->pstm = instance->m_pStream[pFormatEtc->lindex];
 			IDataObject_AddRef(instance->m_pStream[pFormatEtc->lindex]);
+			cliprdr_log_info("GetData(FileContents): S_OK");
 		}
 		else
+		{
+			cliprdr_log_info("GetData(FileContents): E_INVALIDARG");
 			return E_INVALIDARG;
+		}
 	}
 	else
 		return E_UNEXPECTED;
