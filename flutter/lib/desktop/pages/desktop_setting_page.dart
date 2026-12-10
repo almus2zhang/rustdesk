@@ -3003,10 +3003,105 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               minLeadingWidth: 0,
               horizontalTitleGap: 10,
             ),
+            divider,
+            Builder(
+              builder: (_) {
+                final rawInterval = bind
+                    .mainGetOptionSync(key: 'stun-keepalive-interval')
+                    .trim();
+                final interval = rawInterval.isEmpty ? '25' : rawInterval;
+                final kaServer =
+                    bind.mainGetOptionSync(key: 'stun-keepalive-server').trim();
+                final intervalText =
+                    interval == '0' ? '已关闭定时检测' : '每 $interval 秒静默检测';
+                final serverText =
+                    kaServer.isEmpty ? '跟随当前 STUN 服务器' : kaServer;
+                return ListTile(
+                  leading: Icon(Icons.timer_outlined, color: _accentColor),
+                  title: Text(
+                    '穿透保活与静默检测',
+                    style: TextStyle(fontSize: _kContentFontSize),
+                  ),
+                  subtitle: Text(
+                    '$intervalText  |  检测地址: $serverText',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  enabled: !locked,
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: locked ? null : () => _showStunKeepaliveDialog(context),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  minLeadingWidth: 0,
+                  horizontalTitleGap: 10,
+                );
+              },
+            ),
           ],
         ),
       ],
     );
+  }
+
+  void _showStunKeepaliveDialog(BuildContext context) {
+    final savedInterval =
+        bind.mainGetOptionSync(key: 'stun-keepalive-interval').trim();
+    final savedServer =
+        bind.mainGetOptionSync(key: 'stun-keepalive-server').trim();
+    final intervalCtrl = TextEditingController(
+        text: savedInterval.isEmpty ? '25' : savedInterval);
+    final serverCtrl = TextEditingController(text: savedServer);
+
+    gFFI.dialogManager.show((setDialogState, close, ctx) {
+      return CustomAlertDialog(
+        title: const Text('穿透保活与静默检测设置'),
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '穿透成功后在后台静默保活（不刷新界面状态），仅在公网 IP/端口变化时更新并重新触发 Webhook。',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: intervalCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: '检测间隔（秒，0 表示关闭，最小 5，默认 25）',
+                  hintText: '25',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: serverCtrl,
+                decoration: const InputDecoration(
+                  labelText: '检测地址（留空则使用当前 STUN 服务器）',
+                  hintText: '如 stun.miwifi.com:3479 或 https://example.com',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          dialogButton('Cancel', onPressed: close, isOutline: true),
+          dialogButton('OK', onPressed: () async {
+            final parsed = int.tryParse(intervalCtrl.text.trim()) ?? 25;
+            final val = parsed <= 0 ? '0' : parsed.clamp(5, 86400).toString();
+            await bind.mainSetOption(
+                key: 'stun-keepalive-interval', value: val);
+            await bind.mainSetOption(
+                key: 'stun-keepalive-server', value: serverCtrl.text.trim());
+            close();
+            setState(() {});
+          }),
+        ],
+      );
+    });
   }
 
   void _showStunServersDialog(BuildContext context) {

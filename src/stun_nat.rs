@@ -22,6 +22,8 @@ pub const OPTION_STUN_WEBHOOK_URL: &str = "stun-webhook-url";
 pub const OPTION_STUN_WEBHOOK_BODY: &str = "stun-webhook-body";
 pub const OPTION_STUN_RUNTIME_STATUS: &str = "stun-runtime-status";
 pub const OPTION_STUN_REFRESH_NONCE: &str = "stun-refresh-nonce";
+pub const OPTION_STUN_KEEPALIVE_INTERVAL: &str = "stun-keepalive-interval";
+pub const OPTION_STUN_KEEPALIVE_SERVER: &str = "stun-keepalive-server";
 const OPTION_DIRECT_ACCESS_PORT: &str = "direct-access-port";
 
 pub async fn listen_any_reusable(port: u16) -> hbb_common::ResultType<TcpListener> {
@@ -770,9 +772,45 @@ async fn try_upnp_map_port(local_port: u16) -> String {
     "未找到 UPnP IGD 网关服务（若无法直连请在路由器手动转发端口）".to_string()
 }
 
+fn get_keepalive_interval_secs() -> u64 {
+    let raw = Config::get_option(OPTION_STUN_KEEPALIVE_INTERVAL);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return 25;
+    }
+    match trimmed.parse::<u64>() {
+        Ok(0) => 0,
+        Ok(v) => v.clamp(5, 86400),
+        Err(_) => 25,
+    }
+}
+
+async fn silent_keepalive_custom_server(
+    target_addr: &str,
+    local_port: u16,
+) -> Result<Option<SocketAddr>, String> {
+    let trimmed = target_addr.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|e| format!("http client: {}", e))?;
+        client
+            .get(trimmed)
+            .send()
+            .await
+            .map_err(|e| format!("http probe: {}", e))?;
+        return Ok(None);
+    }
+    let servers = vec![trimmed.to_string()];
+    let (_srv, mapped, _stream) = probe_tcp_stun(&servers, local_port).await?;
+    Ok(Some(mapped))
+}
+
 pub async fn run_stun_keeper() {
     let mut last_nonce = Config::get_option(OPTION_STUN_REFRESH_NONCE);
     let mut last_published: Option<(String, u16)> = None;
+    let mut last_connected_status: Option<StunRuntimeStatus> = None;
 
     loop {
         let enabled = option2bool(
@@ -783,6 +821,7 @@ pub async fn run_stun_keeper() {
         let local_port = get_local_direct_port();
         if !enabled {
             last_published = None;
+            last_connected_status = None;
             save_status(&StunRuntimeStatus {
                 enabled: false,
                 state: "disabled".to_string(),
@@ -799,14 +838,20 @@ pub async fn run_stun_keeper() {
         let servers = parse_stun_servers();
         let servers_key = servers.join(",");
 
-        let mut status = StunRuntimeStatus {
-            enabled: true,
-            state: "probing".to_string(),
-            local_port,
-            upnp_status: "正在探测 UPnP...".to_string(),
-            ..Default::default()
+        let silent_reprobe = last_connected_status.is_some() && !force_webhook;
+        let mut status = if silent_reprobe {
+            last_connected_status.clone().unwrap_or_default()
+        } else {
+            let s = StunRuntimeStatus {
+                enabled: true,
+                state: "probing".to_string(),
+                local_port,
+                upnp_status: "正在探测 UPnP...".to_string(),
+                ..Default::default()
+            };
+            save_status(&s);
+            s
         };
-        save_status(&status);
 
         // Best-effort UPnP IGD port mapping so OpenWrt/home routers with UPnP enabled
         // forward WAN:local_port -> LAN:local_port automatically without manual rules.
@@ -858,10 +903,11 @@ pub async fn run_stun_keeper() {
                     maybe_publish_webhook(&mut status, true).await;
                     last_published = Some((pub_ip.clone(), pub_port));
                 }
+                last_connected_status = Some(status.clone());
                 save_status(&status);
 
-                // Keep TCP NAT mapping alive with periodic STUN Binding requests
-                let mut ticks = 0u32;
+                // Keep TCP NAT mapping alive with periodic silent STUN Binding requests
+                let mut ticks = 0u64;
                 loop {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     ticks += 1;
@@ -880,30 +926,65 @@ pub async fn run_stun_keeper() {
                         break;
                     }
 
-                    if ticks >= 25 {
+                    let interval_secs = get_keepalive_interval_secs();
+                    if interval_secs > 0 && ticks >= interval_secs {
                         ticks = 0;
-                        match stun_tcp_exchange(&mut stream).await {
-                            Ok(new_mapped) => {
-                                let nip = new_mapped.ip().to_string();
-                                let nport = new_mapped.port();
-                                if nip != status.public_ip || nport != status.public_port {
-                                    log::info!(
-                                        "[STUN] Mapped address changed: {}:{} -> {}:{}",
-                                        status.public_ip,
-                                        status.public_port,
-                                        nip,
-                                        nport
-                                    );
-                                    status.public_ip = nip.clone();
-                                    status.public_port = nport;
-                                    maybe_publish_webhook(&mut status, true).await;
-                                    last_published = Some((nip, nport));
-                                    save_status(&status);
+                        let custom_ka = Config::get_option(OPTION_STUN_KEEPALIVE_SERVER);
+                        if !custom_ka.trim().is_empty() {
+                            match silent_keepalive_custom_server(&custom_ka, local_port).await {
+                                Ok(Some(new_mapped)) => {
+                                    let nip = new_mapped.ip().to_string();
+                                    let nport = new_mapped.port();
+                                    if nip != status.public_ip || nport != status.public_port {
+                                        log::info!(
+                                            "[STUN] Mapped address changed: {}:{} -> {}:{}",
+                                            status.public_ip,
+                                            status.public_port,
+                                            nip,
+                                            nport
+                                        );
+                                        status.public_ip = nip.clone();
+                                        status.public_port = nport;
+                                        maybe_publish_webhook(&mut status, true).await;
+                                        last_published = Some((nip, nport));
+                                        last_connected_status = Some(status.clone());
+                                        save_status(&status);
+                                    }
+                                }
+                                Ok(None) => {
+                                    // HTTP silent connectivity check succeeded; also refresh TCP stream quietly
+                                    let _ = stun_tcp_exchange(&mut stream).await;
+                                }
+                                Err(e) => {
+                                    log::debug!("[STUN] Silent keepalive check failed ({}): {}", custom_ka.trim(), e);
+                                    break;
                                 }
                             }
-                            Err(e) => {
-                                log::warn!("[STUN] TCP keepalive lost ({}): {}", srv, e);
-                                break;
+                        } else {
+                            match stun_tcp_exchange(&mut stream).await {
+                                Ok(new_mapped) => {
+                                    let nip = new_mapped.ip().to_string();
+                                    let nport = new_mapped.port();
+                                    if nip != status.public_ip || nport != status.public_port {
+                                        log::info!(
+                                            "[STUN] Mapped address changed: {}:{} -> {}:{}",
+                                            status.public_ip,
+                                            status.public_port,
+                                            nip,
+                                            nport
+                                        );
+                                        status.public_ip = nip.clone();
+                                        status.public_port = nport;
+                                        maybe_publish_webhook(&mut status, true).await;
+                                        last_published = Some((nip, nport));
+                                        last_connected_status = Some(status.clone());
+                                        save_status(&status);
+                                    }
+                                }
+                                Err(e) => {
+                                    log::debug!("[STUN] TCP keepalive lost ({}): {}", srv, e);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -937,10 +1018,11 @@ pub async fn run_stun_keeper() {
                             maybe_publish_webhook(&mut status, true).await;
                             last_published = Some((pub_ip.clone(), pub_port));
                         }
+                        last_connected_status = Some(status.clone());
                         save_status(&status);
 
                         let target = resolve_v4_addrs(&srv).await.into_iter().next();
-                        let mut ticks = 0u32;
+                        let mut ticks = 0u64;
                         let mut retry_tcp_ticks = 0u32;
                         loop {
                             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -960,7 +1042,8 @@ pub async fn run_stun_keeper() {
                                 break;
                             }
 
-                            if ticks >= 25 {
+                            let interval_secs = get_keepalive_interval_secs();
+                            if interval_secs > 0 && ticks >= interval_secs {
                                 ticks = 0;
                                 if let Some(t) = target {
                                     let (req, tx_id) = build_stun_binding_request();
@@ -984,6 +1067,7 @@ pub async fn run_stun_keeper() {
                                                     status.public_port = nport;
                                                     maybe_publish_webhook(&mut status, true).await;
                                                     last_published = Some((nip, nport));
+                                                    last_connected_status = Some(status.clone());
                                                     save_status(&status);
                                                 }
                                             }
@@ -995,6 +1079,7 @@ pub async fn run_stun_keeper() {
                     }
                     Err(udp_err) => {
                         log::warn!("[STUN] Both TCP and UDP STUN failed: {} / {}", tcp_err, udp_err);
+                        last_connected_status = None;
                         status.state = "error".to_string();
                         status.error = format!("TCP: {}; UDP: {}", tcp_err, udp_err);
                         save_status(&status);
