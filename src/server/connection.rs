@@ -4845,6 +4845,14 @@ impl Connection {
             }
             return;
         }
+        if let Some(hwnd_str) = t.impl_key.strip_prefix("app_window:focus:") {
+            if let Ok(hwnd) = hwnd_str.trim().parse::<usize>() {
+                if hwnd != 0 {
+                    crate::platform::focus_app_window(hwnd);
+                }
+            }
+            return;
+        }
         if t.impl_key == "app_window:start_menu" {
             #[cfg(windows)]
             {

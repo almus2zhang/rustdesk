@@ -774,6 +774,13 @@ pub fn session_peer_option(session_id: SessionID, name: String, value: String) {
             session.open_start_menu();
             return;
         }
+        if name == "focus_window" {
+            let hwnd = value.trim().parse::<u64>().unwrap_or(0);
+            if hwnd != 0 {
+                session.focus_app_window(hwnd);
+            }
+            return;
+        }
         if name == "custom-fps" {
             if let Ok(fps) = value.parse::<i32>() {
                 session.set_custom_fps(fps);

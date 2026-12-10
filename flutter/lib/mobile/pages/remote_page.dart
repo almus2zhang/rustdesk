@@ -3573,6 +3573,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   ? 'Windows 开始菜单 (呼出软键盘)'
                   : 'Start Menu (Open Keyboard)',
               onPressed: () {
+                if (!gFFI.canvasModel.isSingleAppMode) {
+                  bind.sessionPeerOption(
+                    sessionId: gFFI.sessionId,
+                    name: 'open_start_menu',
+                    value: '',
+                  );
+                  return;
+                }
                 if (_isStartMenuPushed) {
                   // 再点一次等于取消：收起软键盘并回到开始菜单之前的程序，
                   // 远端那个开始菜单会随窗口切换一起关掉。
@@ -3687,6 +3695,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           child: GestureDetector(
                             behavior: HitTestBehavior.opaque,
                             onTap: () async {
+                              if (!gFFI.canvasModel.isSingleAppMode) {
+                                gFFI.canvasModel.currentSelectedHwnd = hwnd;
+                                gFFI.canvasModel.currentSelectedAppName = name;
+                                await bind.sessionPeerOption(
+                                  sessionId: gFFI.sessionId,
+                                  name: 'focus_window',
+                                  value: hwnd.toString(),
+                                );
+                                if (mounted) setState(() {});
+                                return;
+                              }
                               final wasTempFullScreen =
                                   gFFI.canvasModel.isSingleAppTempFullScreen;
                               if (!wasTempFullScreen &&
@@ -6749,6 +6768,20 @@ void showOptions(
   List<TToggleMenu> cursorToggles = await toolbarCursor(context, id, gFFI);
   List<TToggleMenu> displayToggles =
       await toolbarDisplayToggle(context, id, gFFI);
+  displayToggles.add(TToggleMenu(
+    child: Text(isZh ? '底部显示程序列表栏' : 'Bottom App List Bar'),
+    value: gFFI.ffiModel.showBottomAppDock.value,
+    onChanged: (v) {
+      gFFI.ffiModel.toggleBottomAppDock();
+      if (gFFI.ffiModel.showBottomAppDock.value) {
+        bind.sessionPeerOption(
+          sessionId: gFFI.sessionId,
+          name: 'get_window_list',
+          value: '',
+        );
+      }
+    },
+  ));
 
   List<TToggleMenu> privacyModeList = [];
   // privacy mode

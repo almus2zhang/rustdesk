@@ -479,6 +479,19 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Message(msg_out));
     }
 
+    /// Ask the remote host to bring [hwnd] to foreground without entering single-app mode.
+    pub fn focus_app_window(&self, hwnd: u64) {
+        let mut misc = Misc::new();
+        misc.set_toggle_privacy_mode(TogglePrivacyMode {
+            impl_key: format!("app_window:focus:{}", hwnd),
+            on: false,
+            ..Default::default()
+        });
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        self.send(Data::Message(msg_out));
+    }
+
     pub fn select_app_window(&self, hwnd: u64, direct_mode: bool) {
         self.select_app_window_with_size(hwnd, direct_mode, 0, 0);
     }

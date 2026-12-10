@@ -478,47 +478,6 @@ class _GestureHelpState extends State<GestureHelp> {
                             ],
                           ),
                         ),
-                      Transform.translate(
-                        offset: const Offset(0.0, -4.0),
-                        child: InkWell(
-                          onTap: () {
-                            gFFI.ffiModel.toggleBottomAppDock();
-                            if (gFFI.ffiModel.showBottomAppDock.value) {
-                              bind.sessionPeerOption(
-                                sessionId: gFFI.sessionId,
-                                name: 'get_window_list',
-                                value: '',
-                              );
-                            }
-                            setState(() {});
-                          },
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Checkbox(
-                                value: gFFI.ffiModel.showBottomAppDock.value,
-                                onChanged: (_) {
-                                  gFFI.ffiModel.toggleBottomAppDock();
-                                  if (gFFI.ffiModel.showBottomAppDock.value) {
-                                    bind.sessionPeerOption(
-                                      sessionId: gFFI.sessionId,
-                                      name: 'get_window_list',
-                                      value: '',
-                                    );
-                                  }
-                                  setState(() {});
-                                },
-                              ),
-                              Text(
-                                localeName.startsWith('zh')
-                                    ? '底部显示程序列表栏 (同单程序底栏)'
-                                    : 'Bottom App List Bar (Same as Single-App)',
-                                style: const TextStyle(fontSize: 13),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
                       if (!_touchMode && gFFI.ffiModel.leftAnchorZone.value)
                         Padding(
                           padding: const EdgeInsets.only(left: 24.0, bottom: 8.0),
