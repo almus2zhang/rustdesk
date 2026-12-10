@@ -173,7 +173,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final RxBool _frostMaskActive = false.obs;
   bool _frostMaskInitialized = false;
   bool _frostMaskMicArmed = false;
-  final List<int> _dockRecentHwnds = [];
 
   Rect _getLeftAnchorZoneRect(Size size) {
     final bottom = gFFI.ffiModel.anchorZoneBottom.value;
@@ -2983,18 +2982,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           });
         }
       }
-      paints.add(Obx(() => _frostMaskActive.value
-          ? Positioned.fill(
-              child: IgnorePointer(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                  child: Container(
-                    color: Colors.white.withOpacity(0.28),
-                  ),
-                ),
-              ),
-            )
-          : const SizedBox.shrink()));
       final bool showBottomDock =
           (isSingleApp || gFFI.ffiModel.showBottomAppDock.value) &&
               (!keyboardIsVisible || _isStartMenuPushed);
@@ -3014,6 +3001,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           child: _buildSingleAppDockBar(context),
         ));
       }
+      paints.add(Obx(() => _frostMaskActive.value
+          ? Positioned.fill(
+              child: AbsorbPointer(
+                absorbing: true,
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Container(
+                    color: Colors.white.withOpacity(0.28),
+                  ),
+                ),
+              ),
+            )
+          : const SizedBox.shrink()));
       // 单程序模式不再显示浮动快捷控制栏（会和底部程序栏抢位置），
       // 控制栏里的按钮统一收进底部程序栏的三点菜单。
       if (_showBar.value &&
@@ -3576,24 +3576,31 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget _buildSingleAppDockBar(BuildContext context) {
     return Obx(() {
       final rawList = gFFI.canvasModel.appWindowList.value;
-      final list = (!gFFI.canvasModel.isSingleAppMode &&
-              _dockRecentHwnds.isNotEmpty)
-          ? [
-              ...(rawList
-                  .where((e) => _dockRecentHwnds
-                      .contains(int.tryParse(e['hwnd']?.toString() ?? '0') ?? 0))
-                  .toList()
-                ..sort((a, b) {
-                  final ha = int.tryParse(a['hwnd']?.toString() ?? '0') ?? 0;
-                  final hb = int.tryParse(b['hwnd']?.toString() ?? '0') ?? 0;
-                  return _dockRecentHwnds
-                      .indexOf(ha)
-                      .compareTo(_dockRecentHwnds.indexOf(hb));
-                })),
-              ...rawList.where((e) => !_dockRecentHwnds
-                  .contains(int.tryParse(e['hwnd']?.toString() ?? '0') ?? 0)),
-            ]
-          : rawList;
+      // Fixed deterministic order: sort by process name (then hwnd) and collapse
+      // multiple windows of the same program under one dock icon.
+      final sorted = List<Map<String, dynamic>>.from(rawList)
+        ..sort((a, b) {
+          final na = (a['name']?.toString() ?? '').toLowerCase();
+          final nb = (b['name']?.toString() ?? '').toLowerCase();
+          final cmp = na.compareTo(nb);
+          if (cmp != 0) return cmp;
+          final ha = int.tryParse(a['hwnd']?.toString() ?? '0') ?? 0;
+          final hb = int.tryParse(b['hwnd']?.toString() ?? '0') ?? 0;
+          return ha.compareTo(hb);
+        });
+      final Map<String, List<Map<String, dynamic>>> grouped = {};
+      final List<String> groupKeys = [];
+      for (final item in sorted) {
+        final rawName = (item['name']?.toString() ?? '').trim().toLowerCase();
+        final key = rawName.isNotEmpty
+            ? rawName
+            : (item['hwnd']?.toString() ?? '');
+        if (!grouped.containsKey(key)) {
+          grouped[key] = [];
+          groupKeys.add(key);
+        }
+        grouped[key]!.add(item);
+      }
       final currentHwnd = gFFI.canvasModel.currentSelectedHwnd;
 
       return Container(
@@ -3669,9 +3676,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 _pushCanvasAboveKeyboardWhenVisible();
               },
             ),
-            // Horizontal scrollable app list
+            // Horizontal scrollable app list (grouped by program, fixed order)
             Expanded(
-              child: list.isEmpty
+              child: groupKeys.isEmpty
                   ? Center(
                       child: TextButton.icon(
                         icon: const Icon(Icons.refresh,
@@ -3694,16 +3701,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     )
                   : ListView.builder(
                       scrollDirection: Axis.horizontal,
-                      itemCount: list.length,
+                      itemCount: groupKeys.length,
                       itemBuilder: (ctx, idx) {
-                        final item = list[idx];
+                        final groupItems = grouped[groupKeys[idx]]!;
+                        final item = groupItems.firstWhere(
+                          (e) =>
+                              (int.tryParse(e['hwnd']?.toString() ?? '0') ?? 0) ==
+                              currentHwnd,
+                          orElse: () => groupItems.first,
+                        );
                         final title = item['title']?.toString() ?? '';
                         final name = item['name']?.toString() ?? '';
                         final hwnd =
                             int.tryParse(item['hwnd']?.toString() ?? '0') ?? 0;
                         final isSelected =
                             !gFFI.canvasModel.isSingleAppTempFullScreen &&
-                                currentHwnd == hwnd;
+                                groupItems.any((e) =>
+                                    (int.tryParse(
+                                            e['hwnd']?.toString() ?? '0') ??
+                                        0) ==
+                                    currentHwnd);
 
                         final displayName = name.replaceAll(
                             RegExp(r'\.exe$', caseSensitive: false), '');
@@ -3745,109 +3762,235 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               size: 20);
                         }
 
-                        return Tooltip(
-                          message: title.isNotEmpty
-                              ? '$title ($displayName)'
-                              : displayName,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () async {
-                              if (!gFFI.canvasModel.isSingleAppMode) {
-                                _dockRecentHwnds.remove(hwnd);
-                                _dockRecentHwnds.insert(0, hwnd);
-                                gFFI.canvasModel.currentSelectedHwnd = hwnd;
-                                gFFI.canvasModel.currentSelectedAppName = name;
-                                await bind.sessionPeerOption(
-                                  sessionId: gFFI.sessionId,
-                                  name: 'focus_window',
-                                  value: hwnd.toString(),
-                                );
-                                if (mounted) setState(() {});
-                                return;
-                              }
-                              final wasTempFullScreen =
-                                  gFFI.canvasModel.isSingleAppTempFullScreen;
-                              if (!wasTempFullScreen &&
-                                  gFFI.canvasModel.currentSelectedHwnd == hwnd) {
-                                return;
-                              }
-                              // 在底栏切换到别的程序：开始菜单交互结束，
-                              // 到这一步才把软键盘收回。
-                              _isStartMenuPushed = false;
-                              if (_showEdit ||
-                                  keyboardVisibilityController.isVisible) {
-                                _closeSoftKeyboard();
-                              }
-                              if (wasTempFullScreen) {
-                                gFFI.canvasModel.isSingleAppTempFullScreen = false;
-                                gFFI.ffiModel.touchMode = true;
-                                bind.mainSetLocalOption(
-                                  key: kOptionTouchMode,
-                                  value: 'Y',
-                                );
-                              }
-                              await gFFI.canvasModel.switchToApp(hwnd, name);
-                              final dims = gFFI.canvasModel
-                                  .calculateRemoteWindowTargetSize();
-                              final targetW = dims['targetW'] ?? 700;
-                              final targetH = dims['targetH'] ?? 1300;
-                              BotToast.showText(
-                                text: localeName.startsWith('zh')
-                                    ? '已切至: $displayName (${targetW}x$targetH)'
-                                    : 'Switched to $displayName (${targetW}x$targetH)',
-                              );
-                              if (mounted) setState(() {});
-                            },
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 200),
-                              width: 36,
-                              height: 36,
-                              margin: const EdgeInsets.symmetric(
-                                  horizontal: 3, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: isSelected
-                                    ? const Color(0x3D00E5FF)
-                                    : const Color(0x1FFFFFFF),
-                                borderRadius: BorderRadius.circular(9),
-                                border: Border.all(
-                                  color: isSelected
-                                      ? Colors.cyanAccent
-                                      : const Color(0x33FFFFFF),
-                                  width: isSelected ? 1.4 : 0.6,
-                                ),
-                                boxShadow: isSelected
-                                    ? [
-                                        BoxShadow(
-                                          color: Colors.cyanAccent.withOpacity(0.35),
-                                          blurRadius: 5,
-                                          offset: const Offset(0, 1),
-                                        )
-                                      ]
-                                    : [
-                                        const BoxShadow(
-                                          color: Colors.black26,
-                                          blurRadius: 2,
-                                          offset: Offset(0, 1),
-                                        )
-                                      ],
-                              ),
-                              child: Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  appIconWidget,
-                                  if (isSelected)
-                                    Positioned(
-                                      bottom: 1,
-                                      child: Container(
-                                        width: 4,
-                                        height: 4,
-                                        decoration: const BoxDecoration(
-                                          color: Colors.cyanAccent,
-                                          shape: BoxShape.circle,
+                        Future<void> activateWindow(
+                            int targetHwnd, String targetName) async {
+                          if (!gFFI.canvasModel.isSingleAppMode) {
+                            gFFI.canvasModel.currentSelectedHwnd = targetHwnd;
+                            gFFI.canvasModel.currentSelectedAppName =
+                                targetName;
+                            await bind.sessionPeerOption(
+                              sessionId: gFFI.sessionId,
+                              name: 'focus_window',
+                              value: targetHwnd.toString(),
+                            );
+                            if (mounted) setState(() {});
+                            return;
+                          }
+                          final wasTempFullScreen =
+                              gFFI.canvasModel.isSingleAppTempFullScreen;
+                          if (!wasTempFullScreen &&
+                              gFFI.canvasModel.currentSelectedHwnd ==
+                                  targetHwnd) {
+                            return;
+                          }
+                          _isStartMenuPushed = false;
+                          if (_showEdit ||
+                              keyboardVisibilityController.isVisible) {
+                            _closeSoftKeyboard();
+                          }
+                          if (wasTempFullScreen) {
+                            gFFI.canvasModel.isSingleAppTempFullScreen = false;
+                            gFFI.ffiModel.touchMode = true;
+                            bind.mainSetLocalOption(
+                              key: kOptionTouchMode,
+                              value: 'Y',
+                            );
+                          }
+                          await gFFI.canvasModel
+                              .switchToApp(targetHwnd, targetName);
+                          final dims = gFFI.canvasModel
+                              .calculateRemoteWindowTargetSize();
+                          final targetW = dims['targetW'] ?? 700;
+                          final targetH = dims['targetH'] ?? 1300;
+                          BotToast.showText(
+                            text: localeName.startsWith('zh')
+                                ? '已切至: $displayName (${targetW}x$targetH)'
+                                : 'Switched to $displayName (${targetW}x$targetH)',
+                          );
+                          if (mounted) setState(() {});
+                        }
+
+                        return Builder(
+                          builder: (itemCtx) => Tooltip(
+                            message: groupItems.length > 1
+                                ? '$displayName (${groupItems.length})'
+                                : (title.isNotEmpty
+                                    ? '$title ($displayName)'
+                                    : displayName),
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () async {
+                                if (groupItems.length == 1) {
+                                  await activateWindow(hwnd, name);
+                                  return;
+                                }
+                                final box = itemCtx.findRenderObject()
+                                    as RenderBox?;
+                                final overlayBox = Overlay.of(itemCtx)
+                                    .context
+                                    .findRenderObject() as RenderBox?;
+                                if (box == null || overlayBox == null) {
+                                  await activateWindow(hwnd, name);
+                                  return;
+                                }
+                                final topLeft = box.localToGlobal(Offset.zero,
+                                    ancestor: overlayBox);
+                                final bottomRight = box.localToGlobal(
+                                    box.size.bottomRight(Offset.zero),
+                                    ancestor: overlayBox);
+                                final estHeight =
+                                    (groupItems.length * 42.0 + 12.0)
+                                        .clamp(54.0, 280.0);
+                                final chosen = await showMenu<int>(
+                                  context: itemCtx,
+                                  color: const Color(0xF01C2432),
+                                  position: RelativeRect.fromLTRB(
+                                    topLeft.dx,
+                                    (topLeft.dy - estHeight)
+                                        .clamp(8.0, overlayBox.size.height),
+                                    overlayBox.size.width - bottomRight.dx,
+                                    overlayBox.size.height - topLeft.dy + 4.0,
+                                  ),
+                                  items: groupItems.map((win) {
+                                    final wHwnd = int.tryParse(
+                                            win['hwnd']?.toString() ?? '0') ??
+                                        0;
+                                    final wTitle =
+                                        win['title']?.toString() ?? '';
+                                    final wName =
+                                        win['name']?.toString() ?? name;
+                                    final isWinSel = wHwnd == currentHwnd;
+                                    return PopupMenuItem<int>(
+                                      value: wHwnd,
+                                      height: 40,
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                            maxWidth: 260),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              isWinSel
+                                                  ? Icons.check_circle
+                                                  : Icons.window_outlined,
+                                              size: 16,
+                                              color: isWinSel
+                                                  ? Colors.cyanAccent
+                                                  : Colors.white70,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                wTitle.isNotEmpty
+                                                    ? wTitle
+                                                    : wName,
+                                                maxLines: 1,
+                                                overflow:
+                                                    TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  color: isWinSel
+                                                      ? Colors.cyanAccent
+                                                      : Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
-                                    ),
-                                ],
+                                    );
+                                  }).toList(),
+                                );
+                                if (chosen != null && chosen != 0) {
+                                  final picked = groupItems.firstWhere(
+                                    (e) =>
+                                        (int.tryParse(
+                                                e['hwnd']?.toString() ?? '0') ??
+                                            0) ==
+                                        chosen,
+                                    orElse: () => item,
+                                  );
+                                  await activateWindow(
+                                      chosen,
+                                      picked['name']?.toString() ?? name);
+                                }
+                              },
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                width: 36,
+                                height: 36,
+                                margin: const EdgeInsets.symmetric(
+                                    horizontal: 3, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? const Color(0x3D00E5FF)
+                                      : const Color(0x1FFFFFFF),
+                                  borderRadius: BorderRadius.circular(9),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? Colors.cyanAccent
+                                        : const Color(0x33FFFFFF),
+                                    width: isSelected ? 1.4 : 0.6,
+                                  ),
+                                  boxShadow: isSelected
+                                      ? [
+                                          BoxShadow(
+                                            color: Colors.cyanAccent
+                                                .withOpacity(0.35),
+                                            blurRadius: 5,
+                                            offset: const Offset(0, 1),
+                                          )
+                                        ]
+                                      : [
+                                          const BoxShadow(
+                                            color: Colors.black26,
+                                            blurRadius: 2,
+                                            offset: Offset(0, 1),
+                                          )
+                                        ],
+                                ),
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    appIconWidget,
+                                    if (groupItems.length > 1)
+                                      Positioned(
+                                        top: 1,
+                                        right: 1,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 3, vertical: 0.5),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black87,
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                            border: Border.all(
+                                                color: Colors.cyanAccent,
+                                                width: 0.6),
+                                          ),
+                                          child: Text(
+                                            '${groupItems.length}',
+                                            style: const TextStyle(
+                                              fontSize: 8,
+                                              color: Colors.cyanAccent,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    if (isSelected)
+                                      Positioned(
+                                        bottom: 1,
+                                        child: Container(
+                                          width: 4,
+                                          height: 4,
+                                          decoration: const BoxDecoration(
+                                            color: Colors.cyanAccent,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
