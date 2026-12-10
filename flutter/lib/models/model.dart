@@ -228,6 +228,7 @@ class FfiModel with ChangeNotifier {
   final RxDouble rightQuickDotY = (-1.0).obs;
   final RxDouble anchorScrollSpeed = 0.7.obs;
   final RxBool showBottomAppDock = false.obs;
+  final RxList<String> dockAppOrder = <String>[].obs;
 
   void loadAnchorZoneOptions() {
     final b = bind.mainGetLocalOption(key: 'anchor_zone_bottom');
@@ -265,6 +266,22 @@ class FfiModel with ChangeNotifier {
 
     final dock = bind.mainGetLocalOption(key: 'show_bottom_app_dock');
     showBottomAppDock.value = dock == 'Y';
+
+    final dockOrderRaw = bind.mainGetLocalOption(key: 'dock_app_order');
+    if (dockOrderRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(dockOrderRaw);
+        if (decoded is List) {
+          dockAppOrder.assignAll(decoded.map((e) => e.toString()));
+        }
+      } catch (_) {}
+    }
+  }
+
+  void saveDockAppOrder(List<String> order) {
+    dockAppOrder.assignAll(order);
+    bind.mainSetLocalOption(
+        key: 'dock_app_order', value: jsonEncode(order));
   }
 
   void toggleBottomAppDock() {

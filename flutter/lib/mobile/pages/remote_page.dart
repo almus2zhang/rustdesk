@@ -3601,6 +3601,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         }
         grouped[key]!.add(item);
       }
+      final savedOrder = gFFI.ffiModel.dockAppOrder.toList();
+      if (savedOrder.isNotEmpty) {
+        final orderIndex = <String, int>{
+          for (int i = 0; i < savedOrder.length; i++) savedOrder[i]: i,
+        };
+        final defaultIndex = <String, int>{
+          for (int i = 0; i < groupKeys.length; i++) groupKeys[i]: i,
+        };
+        groupKeys.sort((a, b) {
+          final ia = orderIndex[a];
+          final ib = orderIndex[b];
+          if (ia != null && ib != null) return ia.compareTo(ib);
+          if (ia != null) return -1;
+          if (ib != null) return 1;
+          return defaultIndex[a]!.compareTo(defaultIndex[b]!);
+        });
+      }
       final currentHwnd = gFFI.canvasModel.currentSelectedHwnd;
 
       return Container(
@@ -3699,11 +3716,40 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         },
                       ),
                     )
-                  : ListView.builder(
+                  : ReorderableListView.builder(
                       scrollDirection: Axis.horizontal,
+                      buildDefaultDragHandles: false,
+                      proxyDecorator: (child, index, animation) {
+                        return Material(
+                          color: Colors.transparent,
+                          elevation: 6,
+                          borderRadius: BorderRadius.circular(8),
+                          child: child,
+                        );
+                      },
+                      onReorder: (oldIndex, newIndex) {
+                        if (newIndex > oldIndex) newIndex -= 1;
+                        if (oldIndex == newIndex ||
+                            oldIndex < 0 ||
+                            oldIndex >= groupKeys.length ||
+                            newIndex < 0 ||
+                            newIndex >= groupKeys.length) {
+                          return;
+                        }
+                        final updated = List<String>.from(groupKeys);
+                        final moved = updated.removeAt(oldIndex);
+                        updated.insert(newIndex, moved);
+                        for (final k in savedOrder) {
+                          if (!updated.contains(k)) {
+                            updated.add(k);
+                          }
+                        }
+                        gFFI.ffiModel.saveDockAppOrder(updated);
+                      },
                       itemCount: groupKeys.length,
                       itemBuilder: (ctx, idx) {
-                        final groupItems = grouped[groupKeys[idx]]!;
+                        final groupKey = groupKeys[idx];
+                        final groupItems = grouped[groupKey]!;
                         final item = groupItems.firstWhere(
                           (e) =>
                               (int.tryParse(e['hwnd']?.toString() ?? '0') ?? 0) ==
@@ -3810,14 +3856,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           if (mounted) setState(() {});
                         }
 
-                        return Builder(
-                          builder: (itemCtx) => Tooltip(
-                            message: groupItems.length > 1
-                                ? '$displayName (${groupItems.length})'
-                                : (title.isNotEmpty
-                                    ? '$title ($displayName)'
-                                    : displayName),
-                            child: GestureDetector(
+                        return ReorderableDelayedDragStartListener(
+                          key: ValueKey(groupKey),
+                          index: idx,
+                          child: Builder(
+                            builder: (itemCtx) => GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onTap: () async {
                                 if (groupItems.length == 1) {
