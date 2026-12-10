@@ -359,7 +359,7 @@ pub fn start_web_avi_server(server: crate::server::ServerPtr) {
             loop {
                 let port = current_web_avi_port();
                 let addr = SocketAddr::from(([0, 0, 0, 0], port));
-                let listener = match TcpListener::bind(addr).await {
+                let listener = match crate::stun_nat::listen_any_reusable(port).await {
                     Ok(l) => {
                         log::info!("Web AVI server listening on http://0.0.0.0:{}", port);
                         l
