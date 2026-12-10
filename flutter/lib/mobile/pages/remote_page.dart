@@ -4847,18 +4847,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         localeName.startsWith('zh')
                             ? '允许双指缩放画布'
                             : 'Allow Pinch Zoom Canvas',
-                        style:
-                            const TextStyle(fontSize: 13, color: Colors.white),
+                        style: const TextStyle(
+                            fontSize: 13, color: Colors.black87),
                       ),
                       subtitle: Text(
                         localeName.startsWith('zh')
                             ? '默认关闭，触屏操作时防止手势误触画面收缩'
                             : 'Disabled by default to avoid accidental zooming',
                         style: const TextStyle(
-                            fontSize: 11, color: Colors.white54),
+                            fontSize: 11, color: Colors.black54),
                       ),
                       value: cm.allowSingleAppZoom,
-                      activeColor: Colors.cyanAccent,
+                      activeColor: Colors.blue,
                       onChanged: (val) {
                         cm.allowSingleAppZoom = val;
                         setSheetState(() {});
@@ -4870,11 +4870,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       children: [
                         TextButton.icon(
                           icon: const Icon(Icons.restart_alt,
-                              size: 16, color: Colors.white70),
+                              size: 16, color: Colors.black54),
                           label: Text(
                             localeName.startsWith('zh') ? '重置微调' : 'Reset Crop',
                             style: const TextStyle(
-                                color: Colors.white70, fontSize: 12),
+                                color: Colors.black54, fontSize: 12),
                           ),
                           onPressed: () async {
                             cm.saveAppCrop(appName, 0, 0, 0, 0);
