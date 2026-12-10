@@ -227,6 +227,7 @@ class FfiModel with ChangeNotifier {
   final RxDouble rightQuickDotX = (-1.0).obs;
   final RxDouble rightQuickDotY = (-1.0).obs;
   final RxDouble anchorScrollSpeed = 0.7.obs;
+  final RxBool showBottomAppDock = false.obs;
 
   void loadAnchorZoneOptions() {
     final b = bind.mainGetLocalOption(key: 'anchor_zone_bottom');
@@ -261,6 +262,17 @@ class FfiModel with ChangeNotifier {
     anchorScrollSpeed.value = sp.isNotEmpty
         ? (double.tryParse(sp) ?? 0.7).clamp(0.3, 2.0)
         : 0.7;
+
+    final dock = bind.mainGetLocalOption(key: 'show_bottom_app_dock');
+    showBottomAppDock.value = dock == 'Y';
+  }
+
+  void toggleBottomAppDock() {
+    showBottomAppDock.value = !showBottomAppDock.value;
+    bind.mainSetLocalOption(
+        key: 'show_bottom_app_dock',
+        value: showBottomAppDock.value ? 'Y' : 'N');
+    notifyListeners();
   }
 
   void setAnchorScrollSpeed(double v) {

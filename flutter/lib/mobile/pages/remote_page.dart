@@ -168,6 +168,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Offset _quickDotInitPos = Offset.zero;
   Offset _quickDotLastPos = Offset.zero;
   final RxString _quickDotSwipeAction = ''.obs;
+  DateTime? _lastQuickDotTapTime;
 
   Rect _getLeftAnchorZoneRect(Size size) {
     final bottom = gFFI.ffiModel.anchorZoneBottom.value;
@@ -2955,7 +2956,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           }),
         ),
       ));
-      if (isSingleApp && (!keyboardIsVisible || _isStartMenuPushed)) {
+      final bool showBottomDock =
+          (isSingleApp || gFFI.ffiModel.showBottomAppDock.value) &&
+              (!keyboardIsVisible || _isStartMenuPushed);
+      if (showBottomDock) {
+        if (!isSingleApp && gFFI.canvasModel.appWindowList.value.isEmpty) {
+          bind.sessionPeerOption(
+            sessionId: gFFI.sessionId,
+            name: 'get_window_list',
+            value: '',
+          );
+        }
         paints.add(Positioned(
           left: 0,
           right: 0,
@@ -5452,9 +5463,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     }
                     final act = _quickDotSwipeAction.value;
                     _quickDotSwipeAction.value = '';
+                    final tapDist = (event.position - _quickDotDownPos).distance;
                     if (act.isNotEmpty &&
                         gFFI.inputModel.keyboardPerm &&
                         !gFFI.inputModel.isViewCamera) {
+                      _lastQuickDotTapTime = null;
                       if (act == 'home') {
                         gFFI.inputModel.inputKey('VK_HOME');
                       } else if (act == 'end') {
@@ -5471,6 +5484,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           command: false,
                         );
                       }
+                    } else if (act.isEmpty && tapDist < 12.0) {
+                      final now = DateTime.now();
+                      if (_lastQuickDotTapTime != null &&
+                          now.difference(_lastQuickDotTapTime!).inMilliseconds <=
+                              350) {
+                        _lastQuickDotTapTime = null;
+                        if (gFFI.inputModel.keyboardPerm &&
+                            !gFFI.inputModel.isViewCamera) {
+                          gFFI.inputModel.inputKey('VK_F5');
+                          HapticFeedback.lightImpact();
+                          BotToast.showText(
+                            text: isZh ? '已发送 F5 刷新' : 'Sent F5',
+                          );
+                        }
+                      } else {
+                        _lastQuickDotTapTime = now;
+                      }
+                    } else {
+                      _lastQuickDotTapTime = null;
                     }
                     if (_anchorPointerId == null) {
                       _scheduleQuickDotAutoHide();
