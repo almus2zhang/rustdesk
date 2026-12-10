@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:ui';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -169,6 +170,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Offset _quickDotLastPos = Offset.zero;
   final RxString _quickDotSwipeAction = ''.obs;
   DateTime? _lastQuickDotTapTime;
+  final RxBool _frostMaskActive = false.obs;
+  bool _frostMaskInitialized = false;
+  bool _frostMaskMicArmed = false;
+  final List<int> _dockRecentHwnds = [];
 
   Rect _getLeftAnchorZoneRect(Size size) {
     final bottom = gFFI.ffiModel.anchorZoneBottom.value;
@@ -469,7 +474,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (status == VoiceCallStatus.connected ||
         status == VoiceCallStatus.waitingForResponse) {
       await bind.sessionCloseVoiceCall(sessionId: gFFI.sessionId);
+      if (_frostMaskMicArmed && _frostMaskActive.value) {
+        _frostMaskMicArmed = false;
+        _frostMaskActive.value = false;
+      }
       return;
+    }
+    if (_frostMaskActive.value) {
+      if (_frostMaskMicArmed) {
+        _frostMaskMicArmed = false;
+        _frostMaskActive.value = false;
+        return;
+      }
+      _frostMaskMicArmed = true;
     }
     if (isAndroid) {
       if (!await AndroidPermissionManager.check(kRecordAudio)) {
@@ -2956,6 +2973,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           }),
         ),
       ));
+      if (!_frostMaskInitialized && gFFI.ffiModel.pi.displays.isNotEmpty) {
+        _frostMaskInitialized = true;
+        if (gFFI.ffiModel.pi.platformAdditions['default_frost_mask'] == true) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _frostMaskActive.value = true;
+          });
+        }
+      }
+      paints.add(Obx(() => _frostMaskActive.value
+          ? Positioned.fill(
+              child: IgnorePointer(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Container(
+                    color: Colors.white.withOpacity(0.28),
+                  ),
+                ),
+              ),
+            )
+          : const SizedBox.shrink()));
       final bool showBottomDock =
           (isSingleApp || gFFI.ffiModel.showBottomAppDock.value) &&
               (!keyboardIsVisible || _isStartMenuPushed);
@@ -3536,7 +3573,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget _buildSingleAppDockBar(BuildContext context) {
     return Obx(() {
-      final list = gFFI.canvasModel.appWindowList.value;
+      final rawList = gFFI.canvasModel.appWindowList.value;
+      final list = (!gFFI.canvasModel.isSingleAppMode &&
+              _dockRecentHwnds.isNotEmpty)
+          ? [
+              ...(rawList
+                  .where((e) => _dockRecentHwnds
+                      .contains(int.tryParse(e['hwnd']?.toString() ?? '0') ?? 0))
+                  .toList()
+                ..sort((a, b) {
+                  final ha = int.tryParse(a['hwnd']?.toString() ?? '0') ?? 0;
+                  final hb = int.tryParse(b['hwnd']?.toString() ?? '0') ?? 0;
+                  return _dockRecentHwnds
+                      .indexOf(ha)
+                      .compareTo(_dockRecentHwnds.indexOf(hb));
+                })),
+              ...rawList.where((e) => !_dockRecentHwnds
+                  .contains(int.tryParse(e['hwnd']?.toString() ?? '0') ?? 0)),
+            ]
+          : rawList;
       final currentHwnd = gFFI.canvasModel.currentSelectedHwnd;
 
       return Container(
@@ -3696,6 +3751,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             behavior: HitTestBehavior.opaque,
                             onTap: () async {
                               if (!gFFI.canvasModel.isSingleAppMode) {
+                                _dockRecentHwnds.remove(hwnd);
+                                _dockRecentHwnds.insert(0, hwnd);
                                 gFFI.canvasModel.currentSelectedHwnd = hwnd;
                                 gFFI.canvasModel.currentSelectedAppName = name;
                                 await bind.sessionPeerOption(

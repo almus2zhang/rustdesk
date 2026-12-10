@@ -2132,6 +2132,22 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               if (!isWeb) divider,
               if (!isWeb)
                 listTile(
+                  icon: Icons.blur_on_outlined,
+                  title: '连接后默认毛玻璃遮罩（点击麦克风再关闭后解锁）',
+                  trailing: Switch(
+                    value: bind.mainGetOptionSync(key: 'default-frost-mask') == 'Y',
+                    onChanged: locked
+                        ? null
+                        : (value) async {
+                            await bind.mainSetOption(
+                                key: 'default-frost-mask', value: value ? 'Y' : 'N');
+                            setState(() {});
+                          },
+                  ),
+                ),
+              if (!isWeb) divider,
+              if (!isWeb)
+                listTile(
                   icon: Icons.password_outlined,
                   title: 'Web 访问密码',
                   trailing: Text(

@@ -1805,6 +1805,13 @@ impl Connection {
         }
 
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            if Config::get_option("default-frost-mask") == "Y" {
+                platform_additions.insert("default_frost_mask".into(), json!(true));
+            }
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if !platform_additions.is_empty() {
             pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or("".into());
         }
