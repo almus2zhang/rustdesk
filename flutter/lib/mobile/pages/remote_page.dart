@@ -1535,7 +1535,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       child: Scaffold(
           extendBody: true,
           extendBodyBehindAppBar: true,
-          resizeToAvoidBottomInset: (isAndroid && isTablet) ? false : true,
+          resizeToAvoidBottomInset: isAndroid ? false : true,
           floatingActionButtonLocation: null,
           floatingActionButton: null,
           bottomNavigationBar: Obx(() => Stack(
@@ -2873,22 +2873,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           return Positioned(
             left: posX,
             top: posY,
-            width: 24.0,
-            height: 24.0,
-            child: Opacity(
-              opacity: 0.0,
-              child: TextFormField(
-                textInputAction: TextInputAction.newline,
-                autocorrect: true,
-                enableSuggestions: true,
-                autofocus: true,
-                focusNode: _mobileFocusNode,
-                maxLines: null,
-                controller: _textController,
-                keyboardType: TextInputType.multiline,
-                onChanged: handleSoftKeyboardInput,
-              ).workaroundFreezeLinuxMint(),
-            ),
+            width: 1.0,
+            height: 1.0,
+            child: TextFormField(
+              textInputAction: TextInputAction.newline,
+              autocorrect: true,
+              enableSuggestions: true,
+              autofocus: true,
+              focusNode: _mobileFocusNode,
+              maxLines: null,
+              controller: _textController,
+              keyboardType: TextInputType.multiline,
+              showCursor: false,
+              enableInteractiveSelection: false,
+              cursorColor: Colors.transparent,
+              style: const TextStyle(color: Colors.transparent, fontSize: 1),
+              decoration: const InputDecoration.collapsed(hintText: ''),
+              onChanged: handleSoftKeyboardInput,
+            ).workaroundFreezeLinuxMint(),
           );
         }(),
       ];
