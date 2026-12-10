@@ -906,8 +906,8 @@ fn log_fgd_summary(tag: &str, data: &[u8]) {
     if data.len() >= 596 && c_items > 0 {
         let dw_flags = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
         let attr = u32::from_le_bytes([data[40], data[41], data[42], data[43]]);
-        let sz_h = u32::from_le_bytes([data[60], data[61], data[62], data[63]]);
-        let sz_l = u32::from_le_bytes([data[64], data[65], data[66], data[67]]);
+        let sz_h = u32::from_le_bytes([data[64], data[65], data[66], data[67]]);
+        let sz_l = u32::from_le_bytes([data[68], data[69], data[70], data[71]]);
         let mut u16s = Vec::with_capacity(260);
         for chunk in data[76..596].chunks_exact(2) {
             let v = u16::from_le_bytes([chunk[0], chunk[1]]);

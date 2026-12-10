@@ -780,29 +780,56 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 
 	if (instance->m_pFormatEtc[idx].cfFormat == RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW))
 	{
-		// FILEGROUPDESCRIPTOR *dsc;
+		if (instance->m_pStream && instance->m_nStreams > 0)
+		{
+			size_t sz = 4 + (size_t)instance->m_nStreams * sizeof(FILEDESCRIPTORW);
+			HGLOBAL hCopy = GlobalAlloc(GMEM_MOVEABLE, sz);
+			if (!hCopy)
+				return E_OUTOFMEMORY;
+			FILEGROUPDESCRIPTORW *copyDsc = (FILEGROUPDESCRIPTORW *)GlobalLock(hCopy);
+			if (!copyDsc)
+			{
+				GlobalFree(hCopy);
+				return E_OUTOFMEMORY;
+			}
+			copyDsc->cItems = instance->m_nStreams;
+			for (i = 0; i < instance->m_nStreams; i++)
+			{
+				CliprdrStream *stm = (CliprdrStream *)instance->m_pStream[i];
+				copyDsc->fgd[i] = stm->m_Dsc;
+			}
+			GlobalUnlock(hCopy);
+			pMedium->hGlobal = hCopy;
+			cliprdr_log_info("GetData(FGDW): S_OK (cached)");
+			return S_OK;
+		}
+
 		FILEGROUPDESCRIPTORW *dsc;
-		// DWORD remote_format_id = get_remote_format_id(clipboard, instance->m_pFormatEtc[idx].cfFormat);
-		// FIXME: origin code may be failed here???
+		HGLOBAL hMem = NULL;
 		if (cliprdr_send_data_request(instance->m_connID, clipboard, instance->m_pFormatEtc[idx].cfFormat) != 0)
 		{
 			cliprdr_log_info("GetData(FGDW): cliprdr_send_data_request failed");
 			return E_UNEXPECTED;
 		}
-		if (!clipboard->hmem)
+		AcquireSRWLockExclusive(&clipboard->format_data_lock);
+		hMem = clipboard->hmem;
+		clipboard->hmem = NULL;
+		ReleaseSRWLockExclusive(&clipboard->format_data_lock);
+		if (!hMem)
 		{
 			cliprdr_log_info("GetData(FGDW): !clipboard->hmem");
 			return E_UNEXPECTED;
 		}
 
-		pMedium->hGlobal = clipboard->hmem; /* points to a FILEGROUPDESCRIPTOR structure */
-		/* GlobalLock returns a pointer to the first byte of the memory block,
-		 * in which is a FILEGROUPDESCRIPTOR structure, whose first UINT member
-		 * is the number of FILEDESCRIPTOR's */
-		// dsc = (FILEGROUPDESCRIPTOR *)GlobalLock(clipboard->hmem);
-		dsc = (FILEGROUPDESCRIPTORW *)GlobalLock(clipboard->hmem);
+		pMedium->hGlobal = hMem; /* points to a FILEGROUPDESCRIPTOR structure */
+		dsc = (FILEGROUPDESCRIPTORW *)GlobalLock(hMem);
+		if (!dsc)
+		{
+			GlobalFree(hMem);
+			pMedium->hGlobal = NULL;
+			return E_OUTOFMEMORY;
+		}
 		instance->m_nStreams = dsc->cItems;
-		GlobalUnlock(clipboard->hmem);
 
 		if (instance->m_nStreams > 0)
 		{
@@ -819,6 +846,7 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 
 						if (!instance->m_pStream[i])
 						{
+							GlobalUnlock(hMem);
 							cliprdr_log_info("GetData(FGDW): CliprdrStream_New returned NULL");
 							return E_OUTOFMEMORY;
 						}
@@ -826,16 +854,12 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 				}
 			}
 		}
+		GlobalUnlock(hMem);
 
 		if (!instance->m_pStream)
 		{
 			cliprdr_log_info("GetData(FGDW): !instance->m_pStream");
-			if (clipboard->hmem)
-			{
-				GlobalFree(clipboard->hmem);
-				clipboard->hmem = NULL;
-			}
-
+			GlobalFree(hMem);
 			pMedium->hGlobal = NULL;
 			return E_OUTOFMEMORY;
 		}
