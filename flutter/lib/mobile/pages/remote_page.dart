@@ -681,7 +681,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     } else {
       _anchorScrollX += delta.dx;
       _anchorScrollY += delta.dy;
-      const double threshold = 10.0;
+      final double speed = gFFI.ffiModel.anchorScrollSpeed.value.clamp(0.3, 2.0);
+      final double threshold = 10.0 / speed;
       int scrollX = 0;
       int scrollY = 0;
       if (_anchorScrollX.abs() >= threshold) {

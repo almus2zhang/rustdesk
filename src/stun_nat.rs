@@ -574,11 +574,83 @@ async fn send_upnp_add_mapping(
     }
 }
 
+async fn default_gateway_ipv4s() -> Vec<Ipv4Addr> {
+    tokio::task::spawn_blocking(|| {
+        let mut gws = Vec::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            if let Ok(out) = std::process::Command::new("route")
+                .args(["print", "-4", "0.0.0.0"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                let txt = String::from_utf8_lossy(&out.stdout);
+                for line in txt.lines() {
+                    let cols: Vec<&str> = line.split_whitespace().collect();
+                    if cols.len() >= 4 && cols[0] == "0.0.0.0" && cols[1] == "0.0.0.0" {
+                        if let Ok(ip) = cols[2].parse::<Ipv4Addr>() {
+                            if !ip.is_unspecified() && !ip.is_loopback() && !gws.contains(&ip) {
+                                gws.push(ip);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(out) = std::process::Command::new("ip")
+                .args(["route", "show", "default"])
+                .output()
+            {
+                let txt = String::from_utf8_lossy(&out.stdout);
+                for line in txt.lines() {
+                    let cols: Vec<&str> = line.split_whitespace().collect();
+                    for w in cols.windows(2) {
+                        if w[0] == "via" {
+                            if let Ok(ip) = w[1].parse::<Ipv4Addr>() {
+                                if !ip.is_unspecified() && !ip.is_loopback() && !gws.contains(&ip) {
+                                    gws.push(ip);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(out) = std::process::Command::new("route")
+                .args(["-n", "get", "default"])
+                .output()
+            {
+                let txt = String::from_utf8_lossy(&out.stdout);
+                for line in txt.lines() {
+                    let trimmed = line.trim();
+                    if let Some(rest) = trimmed.strip_prefix("gateway:") {
+                        if let Ok(ip) = rest.trim().parse::<Ipv4Addr>() {
+                            if !ip.is_unspecified() && !ip.is_loopback() && !gws.contains(&ip) {
+                                gws.push(ip);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        gws
+    })
+    .await
+    .unwrap_or_default()
+}
+
 async fn try_upnp_map_port(local_port: u16) -> String {
     let sock = match UdpSocket::bind("0.0.0.0:0").await {
         Ok(s) => s,
         Err(e) => return format!("未开启/不支持 (UDP bind: {})", e),
     };
+    let gateways = default_gateway_ipv4s().await;
     let targets = [
         "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
         "urn:schemas-upnp-org:service:WANIPConnection:1",
@@ -592,6 +664,18 @@ async fn try_upnp_map_port(local_port: u16) -> String {
             st
         );
         let _ = sock.send_to(msg.as_bytes(), mcast).await;
+    }
+    // Also send unicast SSDP M-SEARCH directly to the default gateway(s),
+    // because some Windows/OpenWrt/bridge setups drop multicast 239.255.255.250:1900.
+    for gw in &gateways {
+        let unicast = SocketAddr::new(IpAddr::V4(*gw), 1900);
+        for st in &targets {
+            let msg = format!(
+                "M-SEARCH * HTTP/1.1\r\nHOST: {}:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: {}\r\n\r\n",
+                gw, st
+            );
+            let _ = sock.send_to(msg.as_bytes(), unicast).await;
+        }
     }
 
     let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
@@ -611,6 +695,14 @@ async fn try_upnp_map_port(local_port: u16) -> String {
                 }
             }
             _ => break,
+        }
+    }
+
+    if locations.is_empty() {
+        for gw in &gateways {
+            for port in [5000u16, 49152, 1900] {
+                locations.push(format!("http://{}:{}/rootDesc.xml", gw, port));
+            }
         }
     }
 

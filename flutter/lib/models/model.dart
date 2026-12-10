@@ -226,6 +226,7 @@ class FfiModel with ChangeNotifier {
   final RxBool rightQuickDotEnabled = true.obs;
   final RxDouble rightQuickDotX = (-1.0).obs;
   final RxDouble rightQuickDotY = (-1.0).obs;
+  final RxDouble anchorScrollSpeed = 0.7.obs;
 
   void loadAnchorZoneOptions() {
     final b = bind.mainGetLocalOption(key: 'anchor_zone_bottom');
@@ -255,6 +256,18 @@ class FfiModel with ChangeNotifier {
     rightQuickDotX.value = qdx.isNotEmpty ? (double.tryParse(qdx) ?? -1.0) : -1.0;
     final qdy = bind.mainGetLocalOption(key: 'right_quick_dot_y');
     rightQuickDotY.value = qdy.isNotEmpty ? (double.tryParse(qdy) ?? -1.0) : -1.0;
+
+    final sp = bind.mainGetLocalOption(key: 'anchor_scroll_speed');
+    anchorScrollSpeed.value = sp.isNotEmpty
+        ? (double.tryParse(sp) ?? 0.7).clamp(0.3, 2.0)
+        : 0.7;
+  }
+
+  void setAnchorScrollSpeed(double v) {
+    final clamped = double.parse(v.clamp(0.3, 2.0).toStringAsFixed(1));
+    anchorScrollSpeed.value = clamped;
+    bind.mainSetLocalOption(
+        key: 'anchor_scroll_speed', value: clamped.toStringAsFixed(1));
   }
 
   void toggleRightQuickDot() {

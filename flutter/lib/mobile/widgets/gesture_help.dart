@@ -532,6 +532,31 @@ class _GestureHelpState extends State<GestureHelp> {
                                   );
                                 },
                               ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    localeName.startsWith('zh')
+                                        ? '滚屏速度 ${gFFI.ffiModel.anchorScrollSpeed.value.toStringAsFixed(1)}x'
+                                        : 'Scroll Speed ${gFFI.ffiModel.anchorScrollSpeed.value.toStringAsFixed(1)}x',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  SizedBox(
+                                    width: 150,
+                                    child: Slider(
+                                      value: gFFI.ffiModel.anchorScrollSpeed.value
+                                          .clamp(0.3, 2.0),
+                                      min: 0.3,
+                                      max: 2.0,
+                                      divisions: 17,
+                                      onChanged: (v) {
+                                        gFFI.ffiModel.setAnchorScrollSpeed(v);
+                                        setState(() {});
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ],
                           ),
                         ),
