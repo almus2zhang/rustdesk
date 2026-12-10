@@ -82,6 +82,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _enableRecordSession = false;
   var _enableHardwareCodec = false;
   var _allowWebSocket = false;
+  var _tcpFastRace = false;
   var _autoRecordIncomingSession = false;
   var _autoRecordOutgoingSession = false;
   var _allowAutoDisconnect = false;
@@ -116,6 +117,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     _enableHardwareCodec = option2bool(kOptionEnableHwcodec,
         bind.mainGetOptionSync(key: kOptionEnableHwcodec));
     _allowWebSocket = mainGetBoolOptionSync(kOptionAllowWebSocket);
+    _tcpFastRace = mainGetBoolOptionSync('tcp-fast-race');
     _allowInsecureTlsFallback =
         mainGetBoolOptionSync(kOptionAllowInsecureTLSFallback);
     _disableUdp = bind.mainGetOptionSync(key: kOptionDisableUdp) == 'Y';
@@ -839,6 +841,19 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                         _allowWebSocket = newValue;
                       });
                     },
+            ),
+          if (!disabledSettings && !_hideNetwork)
+            SettingsTile.switchTile(
+              title: const Text('TCP 并发竞速选路'),
+              description: const Text('并发 8 路 TCP 握手取最快路径，缓解 ECMP 选路抖动'),
+              initialValue: _tcpFastRace,
+              onToggle: (v) async {
+                await mainSetBoolOption('tcp-fast-race', v);
+                final newValue = await mainGetBoolOption('tcp-fast-race');
+                setState(() {
+                  _tcpFastRace = newValue;
+                });
+              },
             ),
           if (!_isUsingPublicServer)
             SettingsTile.switchTile(

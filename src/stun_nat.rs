@@ -24,7 +24,9 @@ pub const OPTION_STUN_RUNTIME_STATUS: &str = "stun-runtime-status";
 pub const OPTION_STUN_REFRESH_NONCE: &str = "stun-refresh-nonce";
 pub const OPTION_STUN_KEEPALIVE_INTERVAL: &str = "stun-keepalive-interval";
 pub const OPTION_STUN_KEEPALIVE_SERVER: &str = "stun-keepalive-server";
+pub const OPTION_STUN_PORT_MODE: &str = "stun-port-mode";
 const OPTION_DIRECT_ACCESS_PORT: &str = "direct-access-port";
+const OPTION_WEB_AVI_PORT: &str = "web-avi-port";
 
 pub async fn listen_any_reusable(port: u16) -> hbb_common::ResultType<TcpListener> {
     let sock = TcpSocket::new_v4()?;
@@ -76,6 +78,17 @@ pub struct StunRuntimeStatus {
 }
 
 fn get_local_direct_port() -> u16 {
+    let mode = Config::get_option(OPTION_STUN_PORT_MODE);
+    if mode.trim().eq_ignore_ascii_case("avi") {
+        let p = Config::get_option(OPTION_WEB_AVI_PORT)
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(0);
+        if p > 0 && p <= 65535 {
+            return p as u16;
+        }
+        return 21120;
+    }
     let p = Config::get_option(OPTION_DIRECT_ACCESS_PORT)
         .trim()
         .parse::<i32>()

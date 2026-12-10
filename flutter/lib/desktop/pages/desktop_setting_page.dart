@@ -2599,6 +2599,12 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                     'Use WebSocket',
                     '${translate('websocket_tip')}\n\n${translate('server-oss-not-support-tip')}',
                     kOptionAllowWebSocket),
+              divider,
+              switchWidget(
+                  Icons.speed_outlined,
+                  'TCP 并发竞速选路',
+                  '主控端发起 TCP 连接时并发 8 路握手并锁定最快路径（超过 15ms 自动重赛一轮），缓解运营商 ECMP 选路导致的偶发高延迟',
+                  'tcp-fast-race'),
               if (!isWeb)
                 futureBuilder(
                   future: bind.mainIsUsingPublicServer(),
@@ -2717,7 +2723,14 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
     final publicIp = (statusMap['public_ip'] ?? '').toString();
     final publicPort = statusMap['public_port'] ?? 0;
     final configuredPort = bind.mainGetOptionSync(key: kOptionDirectAccessPort).trim();
-    final localPort = configuredPort.isNotEmpty ? configuredPort : '21118';
+    final directPort = configuredPort.isNotEmpty ? configuredPort : '21118';
+    final configuredAviPort = bind.mainGetOptionSync(key: 'web-avi-port').trim();
+    final aviPort = configuredAviPort.isNotEmpty ? configuredAviPort : '21120';
+    final portMode =
+        bind.mainGetOptionSync(key: 'stun-port-mode').trim().toLowerCase() == 'avi'
+            ? 'avi'
+            : 'direct';
+    final localPort = portMode == 'avi' ? aviPort : directPort;
     final stunServer = (statusMap['stun_server'] ?? '').toString();
     final protocol = (statusMap['protocol'] ?? '').toString();
     final natType = (statusMap['nat_type'] ?? '').toString();
@@ -2802,11 +2815,11 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
             ListTile(
               leading: Icon(Icons.public, color: _accentColor),
               title: Text(
-                '启用 STUN 穿透 (本机端口: $localPort)',
+                '启用 STUN 穿透 (${portMode == 'avi' ? 'AVI 端口' : '直连端口'}: $localPort)',
                 style: TextStyle(fontSize: _kContentFontSize),
               ),
               subtitle: Text(
-                '优先使用 TCP 同端口复用穿透并保活，失败自动尝试 UDP 回退；需在路由器做好端口转发（WAN:$localPort → 本机:$localPort）或 DMZ，未设置直连端口时默认 21118',
+                '优先使用 TCP 同端口复用穿透并保活，失败自动尝试 UDP 回退；需在路由器做好端口转发（WAN:$localPort → 本机:$localPort）或开启 UPnP',
                 style: const TextStyle(fontSize: 12, color: Colors.grey),
               ),
               enabled: !locked,
@@ -2831,6 +2844,54 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               contentPadding: const EdgeInsets.symmetric(horizontal: 16),
               minLeadingWidth: 0,
               horizontalTitleGap: 10,
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 48, right: 16, bottom: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text('穿透目标端口:',
+                      style: TextStyle(fontSize: 12, color: Colors.grey)),
+                  ChoiceChip(
+                    label: Text('直连端口 ($directPort)',
+                        style: const TextStyle(fontSize: 12)),
+                    selected: portMode == 'direct',
+                    onSelected: locked
+                        ? null
+                        : (sel) async {
+                            if (!sel || portMode == 'direct') return;
+                            await bind.mainSetOption(
+                                key: 'stun-port-mode', value: 'direct');
+                            await bind.mainSetOption(
+                                key: 'stun-refresh-nonce',
+                                value: DateTime.now()
+                                    .millisecondsSinceEpoch
+                                    .toString());
+                            setState(() {});
+                          },
+                  ),
+                  ChoiceChip(
+                    label: Text('AVI 端口 ($aviPort)',
+                        style: const TextStyle(fontSize: 12)),
+                    selected: portMode == 'avi',
+                    onSelected: locked
+                        ? null
+                        : (sel) async {
+                            if (!sel || portMode == 'avi') return;
+                            await bind.mainSetOption(
+                                key: 'stun-port-mode', value: 'avi');
+                            await bind.mainSetOption(
+                                key: 'stun-refresh-nonce',
+                                value: DateTime.now()
+                                    .millisecondsSinceEpoch
+                                    .toString());
+                            setState(() {});
+                          },
+                  ),
+                ],
+              ),
             ),
             if (stunEnabled) ...[
               divider,

@@ -189,6 +189,83 @@ pub fn get_key_state(key: enigo::Key) -> bool {
 impl Client {
     const CLIENT_CLIPBOARD_NAME: &'static str = "client-clipboard";
 
+    async fn race_tcp_connect_once(
+        remote_addr: std::net::SocketAddr,
+        ms_timeout: u64,
+        ways: usize,
+    ) -> Option<(hbb_common::tokio::net::TcpStream, std::time::Duration)> {
+        let start = std::time::Instant::now();
+        let local = Config::get_any_listen_addr(remote_addr.is_ipv4());
+        let mut futs = Vec::with_capacity(ways);
+        for _ in 0..ways {
+            futs.push(Box::pin(async move {
+                let socket = match remote_addr {
+                    std::net::SocketAddr::V4(..) => hbb_common::tokio::net::TcpSocket::new_v4()?,
+                    std::net::SocketAddr::V6(..) => hbb_common::tokio::net::TcpSocket::new_v6()?,
+                };
+                socket.set_reuseaddr(true).ok();
+                #[cfg(all(unix, not(target_os = "illumos")))]
+                socket.set_reuseport(true).ok();
+                socket.bind(local)?;
+                match hbb_common::timeout(ms_timeout, socket.connect(remote_addr)).await {
+                    Ok(Ok(stream)) => Ok(stream),
+                    Ok(Err(e)) => Err(e),
+                    Err(_) => Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "connect timeout",
+                    )),
+                }
+            }));
+        }
+        match select_ok(futs).await {
+            Ok((stream, _remaining)) => Some((stream, start.elapsed())),
+            Err(_) => None,
+        }
+    }
+
+    async fn connect_tcp_with_race(
+        target: &str,
+        ms_timeout: u64,
+    ) -> ResultType<hbb_common::Stream> {
+        if !config::option2bool("tcp-fast-race", &Config::get_option("tcp-fast-race"))
+            || Config::get_socks().is_some()
+        {
+            return connect_tcp_local(target, None, ms_timeout).await;
+        }
+        const RACE_WAYS: usize = 8;
+        const REMATCH_THRESHOLD_MS: u64 = 15;
+        for addr in hbb_common::tokio::net::lookup_host(target).await? {
+            if let Some((mut best_stream, mut best_rtt)) =
+                Self::race_tcp_connect_once(addr, ms_timeout, RACE_WAYS).await
+            {
+                best_stream.set_nodelay(true).ok();
+                if best_rtt > std::time::Duration::from_millis(REMATCH_THRESHOLD_MS) {
+                    if let Some((stream2, rtt2)) =
+                        Self::race_tcp_connect_once(addr, ms_timeout.min(1500), RACE_WAYS).await
+                    {
+                        if rtt2 < best_rtt {
+                            stream2.set_nodelay(true).ok();
+                            best_stream = stream2;
+                            best_rtt = rtt2;
+                        }
+                    }
+                }
+                let local_addr = best_stream.local_addr()?;
+                log::info!(
+                    "[TCP Race] Connected to {} ({}) via local {} in {} ms",
+                    target,
+                    addr,
+                    local_addr,
+                    best_rtt.as_millis()
+                );
+                return Ok(hbb_common::Stream::Tcp(
+                    hbb_common::tcp::FramedStream::from(best_stream, local_addr),
+                ));
+            }
+        }
+        bail!("Failed to connect to {target}")
+    }
+
     /// Start a new connection.
     pub async fn start(
         peer: &str,
@@ -291,7 +368,7 @@ impl Client {
             interface.get_lch().write().unwrap().resolved_addr = Some(target.clone());
             return Ok((
                 (
-                    connect_tcp_local(target, None, CONNECT_TIMEOUT).await?,
+                    Self::connect_tcp_with_race(&target, CONNECT_TIMEOUT).await?,
                     true,
                     None,
                     None,
@@ -307,7 +384,7 @@ impl Client {
             interface.get_lch().write().unwrap().resolved_addr = Some(target.clone());
             return Ok((
                 (
-                    connect_tcp_local(target, None, CONNECT_TIMEOUT).await?,
+                    Self::connect_tcp_with_race(&target, CONNECT_TIMEOUT).await?,
                     true,
                     None,
                     None,
@@ -319,10 +396,10 @@ impl Client {
         }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
+            let target = check_port(peer, RELAY_PORT + 1);
             return Ok((
                 (
-                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
-                        .await?,
+                    Self::connect_tcp_with_race(&target, CONNECT_TIMEOUT).await?,
                     true,
                     None,
                     None,
@@ -336,7 +413,7 @@ impl Client {
         if hbb_common::is_domain_port_str(peer) {
             return Ok((
                 (
-                    connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
+                    Self::connect_tcp_with_race(peer, CONNECT_TIMEOUT).await?,
                     true,
                     None,
                     None,
@@ -353,7 +430,7 @@ impl Client {
                 interface.get_lch().write().unwrap().resolved_addr = Some(target.clone());
                 return Ok((
                     (
-                        connect_tcp_local(target, None, CONNECT_TIMEOUT).await?,
+                        Self::connect_tcp_with_race(&target, CONNECT_TIMEOUT).await?,
                         true,
                         None,
                         None,
