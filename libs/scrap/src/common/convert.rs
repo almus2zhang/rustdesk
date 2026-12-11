@@ -234,3 +234,69 @@ pub fn convert(captured: &PixelBuffer, pixfmt: crate::Pixfmt, dst: &mut Vec<u8>)
     }
     Ok(())
 }
+
+/// Convert a raw BGRA buffer to I420/NV12 for software/hardware encoders.
+pub fn convert_bgra_to_yuv(
+    src: &[u8],
+    src_stride: usize,
+    src_width: usize,
+    src_height: usize,
+    dst_fmt: &EncodeYuvFormat,
+    dst: &mut Vec<u8>,
+) -> ResultType<()> {
+    if src_width > dst_fmt.w || src_height > dst_fmt.h {
+        bail!(
+            "src rect > dst rect: ({src_width}, {src_height}) > ({},{})",
+            dst_fmt.w,
+            dst_fmt.h
+        );
+    }
+    if src_stride < src_width * 4 || src.len() < src_stride * src_height {
+        bail!("invalid bgra buffer");
+    }
+    let align = |x: usize| (x + 63) / 64 * 64;
+    match dst_fmt.pixfmt {
+        crate::Pixfmt::I420 => {
+            let dst_stride_y = dst_fmt.stride[0];
+            let dst_stride_uv = dst_fmt.stride[1];
+            dst.resize(dst_fmt.h * dst_stride_y * 2, 0);
+            let dst_y = dst.as_mut_ptr();
+            let dst_u = dst[dst_fmt.u..].as_mut_ptr();
+            let dst_v = dst[dst_fmt.v..].as_mut_ptr();
+            call_yuv!(ARGBToI420(
+                src.as_ptr(),
+                src_stride as _,
+                dst_y,
+                dst_stride_y as _,
+                dst_u,
+                dst_stride_uv as _,
+                dst_v,
+                dst_stride_uv as _,
+                src_width as _,
+                src_height as _,
+            ));
+        }
+        crate::Pixfmt::NV12 => {
+            let dst_stride_y = dst_fmt.stride[0];
+            let dst_stride_uv = dst_fmt.stride[1];
+            dst.resize(
+                align(dst_fmt.h) * (align(dst_stride_y) + align(dst_stride_uv / 2)),
+                0,
+            );
+            let dst_y = dst.as_mut_ptr();
+            let dst_uv = dst[dst_fmt.u..].as_mut_ptr();
+            call_yuv!(ARGBToNV12(
+                src.as_ptr(),
+                src_stride as _,
+                dst_y,
+                dst_stride_y as _,
+                dst_uv,
+                dst_stride_uv as _,
+                src_width as _,
+                src_height as _,
+            ));
+        }
+        other => bail!("unsupported yuv format: {other:?}"),
+    }
+    Ok(())
+}

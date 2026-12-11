@@ -36,6 +36,12 @@ use hbb_common::{
 };
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "hwcodec")]
+use scrap::{
+    codec::{EncoderApi, EncoderCfg},
+    hwcodec::{HwRamEncoder, HwRamEncoderConfig},
+};
+
 use crate::common::input::{
     MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL, MOUSE_TYPE_DOWN, MOUSE_TYPE_MOVE,
     MOUSE_TYPE_MOVE_RELATIVE, MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL,
@@ -697,6 +703,9 @@ async fn handle_http_conn(
         ("GET", "/live.avi") => handle_live_avi(stream, query).await,
         ("GET", p) if p.starts_with("/s/") && p.ends_with("/live.avi") => {
             handle_live_avi_path(stream, p).await
+        }
+        ("GET", p) if p.starts_with("/s/") && p.ends_with("/liveh264.avi") => {
+            handle_liveh264_path(stream, p).await
         }
         ("GET", "/live.audio") => handle_live_audio(server, stream, query).await,
         ("POST", "/api/input") => {
@@ -3752,6 +3761,352 @@ fn capture_loop(
                     log::warn!("Web AVI capture error: {}", e);
                     std::thread::sleep(Duration::from_millis(200));
                 }
+            }
+            let elapsed = frame_start.elapsed();
+            if elapsed < interval {
+                std::thread::sleep(interval - elapsed);
+            }
+        }
+    }
+}
+
+async fn handle_liveh264_path(mut stream: TcpStream, path: &str) -> std::io::Result<()> {
+    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if segs.len() < 7 {
+        return send_http_response(&mut stream, "400 Bad Request", "text/plain", b"Bad Request")
+            .await;
+    }
+    let token = segs[1];
+    let fps: u64 = segs[2].parse().unwrap_or(30).clamp(5, 60);
+    let quality: u8 = segs[3].parse().unwrap_or(70).clamp(25, 95);
+    handle_liveh264_params(stream, token, fps, quality).await
+}
+
+#[cfg(not(feature = "hwcodec"))]
+async fn handle_liveh264_params(
+    mut stream: TcpStream,
+    _token: &str,
+    _fps: u64,
+    _quality: u8,
+) -> std::io::Result<()> {
+    // 构建未启用 hwcodec：前端收到非 200 会自动回退到 live.avi (JPEG)。
+    send_http_response(
+        &mut stream,
+        "501 Not Implemented",
+        "text/plain",
+        b"H264 unavailable",
+    )
+    .await
+}
+
+/// H264 Annex-B video stream over the same AVI-disguised HTTP response.
+/// Packet: [w:u16][h:u16][len:u32][seq:u32] + ChaCha20([flags:u8][annexb...]),
+/// flags bit0 = keyframe. The browser muxes it to fMP4 and plays through MSE.
+#[cfg(feature = "hwcodec")]
+async fn handle_liveh264_params(
+    mut stream: TcpStream,
+    token: &str,
+    fps: u64,
+    quality: u8,
+) -> std::io::Result<()> {
+    let Some(stream_key) = get_session_key(token) else {
+        return send_http_response(
+            &mut stream,
+            "401 Unauthorized",
+            "text/plain",
+            b"Unauthorized",
+        )
+        .await;
+    };
+    let Some(info) = HwRamEncoder::try_get(scrap::CodecFormat::H264) else {
+        return send_http_response(
+            &mut stream,
+            "501 Not Implemented",
+            "text/plain",
+            b"H264 unavailable",
+        )
+        .await;
+    };
+
+    const MAX_ACTIVE_STREAMS: usize = 4;
+    if ACTIVE_STREAMS.load(Ordering::SeqCst) >= MAX_ACTIVE_STREAMS {
+        return send_http_response(
+            &mut stream,
+            "503 Service Unavailable",
+            "text/plain",
+            b"Too many active streams",
+        )
+        .await;
+    }
+
+    let header = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: video/x-msvideo\r\n",
+        "Content-Length: 2147483647\r\n",
+        "Accept-Ranges: bytes\r\n",
+        "Cache-Control: no-cache, no-store, must-revalidate\r\n",
+        "Connection: close\r\n\r\n"
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(AVI_MAGIC_HEADER).await?;
+
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(4);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_clone = stop_flag.clone();
+
+    ACTIVE_STREAMS.fetch_add(1, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        capture_loop_h264(
+            fps,
+            quality,
+            info.name,
+            info.mc_name,
+            stream_key,
+            tx,
+            stop_clone,
+        );
+    });
+
+    let mut kick_check = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            pkt = rx.recv() => {
+                let Some(pkt) = pkt else { break };
+                if stream.write_all(&pkt).await.is_err() {
+                    break;
+                }
+            }
+            _ = kick_check.tick() => {
+                if !is_session_still_valid(token) {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                break;
+            }
+        }
+    }
+
+    stop_flag.store(true, Ordering::SeqCst);
+    ACTIVE_STREAMS.fetch_sub(1, Ordering::SeqCst);
+    Ok(())
+}
+
+#[cfg(feature = "hwcodec")]
+struct H264Pipe {
+    enc: Option<HwRamEncoder>,
+    name: String,
+    mc_name: Option<String>,
+    ratio: f32,
+    gop: usize,
+    yuv: Vec<u8>,
+    enc_w: usize,
+    enc_h: usize,
+    have_frame: bool,
+    seq: u32,
+    started: Instant,
+    stream_key: [u8; 32],
+}
+
+#[cfg(feature = "hwcodec")]
+impl H264Pipe {
+    /// Convert a new BGRA frame to YUV (re-creating the encoder on size change).
+    fn push_bgra(&mut self, bgra: &[u8], w: usize, h: usize, stride: usize) -> bool {
+        let ew = (w + 1) & !1;
+        let eh = (h + 1) & !1;
+        if self.enc.is_none() || self.enc_w != ew || self.enc_h != eh {
+            let cfg = EncoderCfg::HWRAM(HwRamEncoderConfig {
+                name: self.name.clone(),
+                mc_name: self.mc_name.clone(),
+                width: ew,
+                height: eh,
+                quality: self.ratio,
+                keyframe_interval: Some(self.gop),
+            });
+            match HwRamEncoder::new(cfg, false) {
+                Ok(e) => {
+                    self.enc = Some(e);
+                    self.enc_w = ew;
+                    self.enc_h = eh;
+                }
+                Err(e) => {
+                    log::warn!("Web H264 encoder create failed: {}", e);
+                    return false;
+                }
+            }
+        }
+        let Some(enc) = self.enc.as_ref() else {
+            return false;
+        };
+        let fmt = enc.yuvfmt();
+        if let Err(e) = scrap::convert_bgra_to_yuv(bgra, stride, w, h, &fmt, &mut self.yuv) {
+            log::warn!("Web H264 yuv convert failed: {}", e);
+            return false;
+        }
+        self.have_frame = true;
+        true
+    }
+
+    /// Encode the latest YUV frame and push the packets. Returns false when the
+    /// receiver is gone.
+    fn emit(&mut self, tx: &mpsc::Sender<Vec<u8>>) -> bool {
+        if !self.have_frame {
+            return true;
+        }
+        let Some(enc) = self.enc.as_mut() else {
+            return true;
+        };
+        let ms = self.started.elapsed().as_millis() as i64;
+        let frames = match enc.encode(&self.yuv, ms) {
+            Ok(v) => v,
+            Err(_) => return true,
+        };
+        for f in frames {
+            let mut payload = Vec::with_capacity(1 + f.data.len());
+            payload.push(if f.key == 1 { 1u8 } else { 0u8 });
+            payload.extend_from_slice(&f.data);
+            let mut nonce = [0u8; 12];
+            nonce[0..4].copy_from_slice(&self.seq.to_le_bytes());
+            chacha20_xor_in_place(&self.stream_key, &nonce, &mut payload);
+            let mut pkt = Vec::with_capacity(12 + payload.len());
+            pkt.extend_from_slice(&(self.enc_w as u16).to_le_bytes());
+            pkt.extend_from_slice(&(self.enc_h as u16).to_le_bytes());
+            pkt.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            pkt.extend_from_slice(&self.seq.to_le_bytes());
+            pkt.extend_from_slice(&payload);
+            self.seq = self.seq.wrapping_add(1);
+            if tx.blocking_send(pkt).is_err() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(feature = "hwcodec")]
+fn capture_loop_h264(
+    fps: u64,
+    quality: u8,
+    name: String,
+    mc_name: Option<String>,
+    stream_key: [u8; 32],
+    tx: mpsc::Sender<Vec<u8>>,
+    stop: Arc<AtomicBool>,
+) {
+    use scrap::{TraitCapturer, TraitPixelBuffer};
+    let interval = Duration::from_millis((1000 / fps).max(10));
+    let mut pipe = H264Pipe {
+        enc: None,
+        name,
+        mc_name,
+        ratio: (quality as f32 / 100.0).clamp(0.25, 1.0),
+        gop: (fps as usize) * 4,
+        yuv: Vec::new(),
+        enc_w: 0,
+        enc_h: 0,
+        have_frame: false,
+        seq: 1,
+        started: Instant::now(),
+        stream_key,
+    };
+
+    while !stop.load(Ordering::SeqCst) {
+        let target_cfg = Config::get_option("web-avi-target").trim().to_string();
+        if target_cfg.starts_with("window:") {
+            let mut cached_hwnd = 0usize;
+            while !stop.load(Ordering::SeqCst) {
+                if Config::get_option("web-avi-target").trim() != target_cfg {
+                    break;
+                }
+                let frame_start = Instant::now();
+                let hwnd = resolve_avi_window_hwnd(&target_cfg, &mut cached_hwnd);
+                if hwnd != 0 {
+                    if let Some((_wx, _wy, w, h, bgra)) =
+                        crate::platform::capture_window_bitmap(hwnd, true)
+                    {
+                        *DISPLAY_SIZE.lock().unwrap() = (w as i32, h as i32);
+                        if !pipe.push_bgra(&bgra, w, h, w * 4) {
+                            return;
+                        }
+                        if !pipe.emit(&tx) {
+                            return;
+                        }
+                    } else {
+                        cached_hwnd = 0;
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                let elapsed = frame_start.elapsed();
+                if elapsed < interval {
+                    std::thread::sleep(interval - elapsed);
+                }
+            }
+            continue;
+        }
+
+        let mut displays = match scrap::Display::all() {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("Web H264 Display::all failed: {}", e);
+                return;
+            }
+        };
+        if displays.is_empty() {
+            log::warn!("Web H264 Display::all returned 0 displays");
+            return;
+        }
+        let idx = if let Some(idx_str) = target_cfg.strip_prefix("display:") {
+            idx_str
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(0)
+                .min(displays.len().saturating_sub(1))
+        } else {
+            displays.iter().position(|d| d.is_primary()).unwrap_or(0)
+        };
+        let display = displays.remove(idx);
+        *DISPLAY_SIZE.lock().unwrap() = (display.width() as i32, display.height() as i32);
+
+        let mut capturer = match scrap::Capturer::new(display) {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("Web H264 Capturer::new failed: {}", e);
+                return;
+            }
+        };
+
+        while !stop.load(Ordering::SeqCst) {
+            if Config::get_option("web-avi-target").trim() != target_cfg {
+                break;
+            }
+            let frame_start = Instant::now();
+            match capturer.frame(interval) {
+                Ok(frame) if frame.valid() => {
+                    if let scrap::Frame::PixelBuffer(pixbuf) = frame {
+                        let w = pixbuf.width();
+                        let h = pixbuf.height();
+                        if let Some(&stride) = pixbuf.stride().first() {
+                            if w > 0 && h > 0 && stride >= w * 4 {
+                                if !pipe.push_bgra(pixbuf.data(), w, h, stride) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    log::warn!("Web H264 capture error: {}", e);
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            // 静止画面也按固定帧率重复编码上一帧(体积极小的 P 帧)，
+            // 让浏览器 MSE 时间轴连续，不出现间隙卡住。
+            if !pipe.emit(&tx) {
+                return;
             }
             let elapsed = frame_start.elapsed();
             if elapsed < interval {

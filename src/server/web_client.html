@@ -783,6 +783,285 @@ btnCursor.onclick = () => {
   startStream();
 };
 
+// ---------- H264 + MSE（明文 HTTP 可用，不依赖 WebCodecs/安全上下文） ----------
+let h264Enabled = true;
+
+function mp4u32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+function mp4u16(n) { return [(n >>> 8) & 255, n & 255]; }
+function mp4str(s) { return Array.from(s, c => c.charCodeAt(0)); }
+function mp4box(type, ...parts) {
+  let size = 8;
+  for (const p of parts) size += p.length;
+  const out = new Uint8Array(size);
+  new DataView(out.buffer).setUint32(0, size);
+  out.set(mp4str(type), 4);
+  let o = 8;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+function mp4concat(...arrs) {
+  let n = 0;
+  for (const a of arrs) n += a.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const a of arrs) { out.set(a, o); o += a.length; }
+  return out;
+}
+const MP4_TS = 90000;
+const MP4_MATRIX = [].concat(mp4u32(0x10000), mp4u32(0), mp4u32(0), mp4u32(0), mp4u32(0x10000),
+  mp4u32(0), mp4u32(0), mp4u32(0), mp4u32(0x40000000));
+
+function splitAnnexB(d) {
+  const nals = [];
+  const n = d.length;
+  let i = 0, start = -1;
+  while (i + 2 < n) {
+    if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1) {
+      if (start >= 0) {
+        let e = i;
+        if (e > start && d[e - 1] === 0) e--;
+        nals.push(d.subarray(start, e));
+      }
+      start = i + 3;
+      i += 3;
+    } else {
+      i++;
+    }
+  }
+  if (start >= 0 && start < n) nals.push(d.subarray(start, n));
+  return nals;
+}
+
+function buildH264Init(sps, pps, w, h) {
+  const ftyp = mp4box('ftyp', mp4str('isom'), mp4u32(512), mp4str('isom'), mp4str('iso2'),
+    mp4str('avc1'), mp4str('mp41'));
+  const mvhd = mp4box('mvhd', [0, 0, 0, 0], mp4u32(0), mp4u32(0), mp4u32(MP4_TS), mp4u32(0),
+    mp4u32(0x10000), mp4u16(0x0100), mp4u16(0), mp4u32(0), mp4u32(0), MP4_MATRIX,
+    new Array(24).fill(0), mp4u32(2));
+  const tkhd = mp4box('tkhd', [0, 0, 0, 7], mp4u32(0), mp4u32(0), mp4u32(1), mp4u32(0), mp4u32(0),
+    new Array(8).fill(0), mp4u16(0), mp4u16(0), mp4u16(0), mp4u16(0), MP4_MATRIX,
+    mp4u32(w << 16), mp4u32(h << 16));
+  const mdhd = mp4box('mdhd', [0, 0, 0, 0], mp4u32(0), mp4u32(0), mp4u32(MP4_TS), mp4u32(0),
+    mp4u16(0x55c4), mp4u16(0));
+  const hdlr = mp4box('hdlr', [0, 0, 0, 0], mp4u32(0), mp4str('vide'), new Array(12).fill(0),
+    mp4str('VideoHandler'), [0]);
+  const vmhd = mp4box('vmhd', [0, 0, 0, 1], mp4u16(0), mp4u16(0), mp4u16(0), mp4u16(0));
+  const dinf = mp4box('dinf', mp4box('dref', [0, 0, 0, 0], mp4u32(1), mp4box('url ', [0, 0, 0, 1])));
+  const avcC = mp4box('avcC', [1, sps[1], sps[2], sps[3], 0xFF, 0xE1], mp4u16(sps.length), sps,
+    [1], mp4u16(pps.length), pps);
+  const avc1 = mp4box('avc1', new Array(6).fill(0), mp4u16(1), mp4u16(0), mp4u16(0),
+    new Array(12).fill(0), mp4u16(w), mp4u16(h), mp4u32(0x480000), mp4u32(0x480000), mp4u32(0),
+    mp4u16(1), new Array(32).fill(0), mp4u16(0x18), mp4u16(0xFFFF), avcC);
+  const stbl = mp4box('stbl',
+    mp4box('stsd', [0, 0, 0, 0], mp4u32(1), avc1),
+    mp4box('stts', [0, 0, 0, 0], mp4u32(0)),
+    mp4box('stsc', [0, 0, 0, 0], mp4u32(0)),
+    mp4box('stsz', [0, 0, 0, 0], mp4u32(0), mp4u32(0)),
+    mp4box('stco', [0, 0, 0, 0], mp4u32(0)));
+  const minf = mp4box('minf', vmhd, dinf, stbl);
+  const trak = mp4box('trak', tkhd, mp4box('mdia', mdhd, hdlr, minf));
+  const mvex = mp4box('mvex', mp4box('trex', [0, 0, 0, 0], mp4u32(1), mp4u32(1), mp4u32(0),
+    mp4u32(0), mp4u32(0)));
+  return mp4concat(ftyp, mp4box('moov', mvhd, trak, mvex));
+}
+
+function buildH264Fragment(nalus, key, dur, seqNo, decodeTime) {
+  let total = 0;
+  for (const n of nalus) total += 4 + n.length;
+  const sample = new Uint8Array(total);
+  const sdv = new DataView(sample.buffer);
+  let o = 0;
+  for (const n of nalus) {
+    sdv.setUint32(o, n.length);
+    sample.set(n, o + 4);
+    o += 4 + n.length;
+  }
+  const mfhd = mp4box('mfhd', [0, 0, 0, 0], mp4u32(seqNo));
+  const tfhd = mp4box('tfhd', [0, 2, 0, 0], mp4u32(1));
+  const tfdt = mp4box('tfdt', [1, 0, 0, 0], mp4u32(Math.floor(decodeTime / 4294967296)),
+    mp4u32(decodeTime >>> 0));
+  const mkTrun = off => mp4box('trun', [0, 0, 7, 1], mp4u32(1), mp4u32(off), mp4u32(dur),
+    mp4u32(total), mp4u32(key ? 0x02000000 : 0x01010000));
+  const moofLen = mp4box('moof', mfhd, mp4box('traf', tfhd, tfdt, mkTrun(0))).length;
+  const moof = mp4box('moof', mfhd, mp4box('traf', tfhd, tfdt, mkTrun(moofLen + 8)));
+  return mp4concat(moof, mp4box('mdat', sample));
+}
+
+// 返回 'done'（正常结束/被踢/被中止）或 'fallback'（需要回退到 JPEG）
+async function streamH264(url, ac, fps) {
+  const ac2 = new AbortController();
+  const onAbort = () => ac2.abort();
+  ac.signal.addEventListener('abort', onAbort);
+  let fallback = false;
+  const fail = () => { fallback = true; ac2.abort(); };
+
+  let video = null, ms = null, sb = null, objUrl = null, stopped = false;
+  let lagTimer = 0, watchdog = 0;
+  const queue = [];
+  let drawn = 0, fragSeq = 1, decodeTime = 0;
+  const fpsDur = Math.max(1, Math.round(MP4_TS / (Number(fps) || 30)));
+  let bytesInSec = 0, framesInSec = 0, lastStat = performance.now();
+
+  const pump = () => {
+    if (!sb || sb.updating || queue.length === 0) return;
+    try {
+      sb.appendBuffer(queue.shift());
+    } catch (e) {
+      fail();
+    }
+  };
+  const draw = () => {
+    if (stopped) return;
+    if (video.readyState >= 2 && video.videoWidth) {
+      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        fitCanvasToStage();
+      }
+      ctx.drawImage(video, 0, 0);
+      drawn++;
+    }
+    schedule();
+  };
+  const schedule = () => {
+    if (stopped) return;
+    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(draw);
+    else requestAnimationFrame(draw);
+  };
+  const cleanup = () => {
+    stopped = true;
+    clearInterval(lagTimer);
+    clearTimeout(watchdog);
+    ac.signal.removeEventListener('abort', onAbort);
+    if (video) { try { video.pause(); video.removeAttribute('src'); video.load(); } catch (_) {} video.remove(); }
+    if (objUrl) URL.revokeObjectURL(objUrl);
+  };
+  const setupPlayer = async (sps, pps, w, h) => {
+    const codec = 'avc1.' + [sps[1], sps[2], sps[3]].map(b => b.toString(16).padStart(2, '0')).join('');
+    const mime = `video/mp4; codecs="${codec}"`;
+    if (!MediaSource.isTypeSupported(mime)) { fail(); return false; }
+    video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
+    video.onerror = fail;
+    document.body.appendChild(video);
+    ms = new MediaSource();
+    objUrl = URL.createObjectURL(ms);
+    video.src = objUrl;
+    await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+    sb = ms.addSourceBuffer(mime);
+    sb.mode = 'sequence';
+    sb.addEventListener('updateend', () => {
+      pump();
+      // 只保留最近一小段缓冲，避免内存持续增长
+      if (!sb.updating && video.buffered.length) {
+        const st = video.buffered.start(0);
+        if (video.currentTime - st > 10) { try { sb.remove(st, video.currentTime - 5); } catch (_) {} }
+      }
+    });
+    sb.addEventListener('error', fail);
+    queue.push(buildH264Init(sps, pps, w, h));
+    pump();
+    // 追帧：落后过多则加速播放，极端落后直接跳到直播边缘
+    lagTimer = setInterval(() => {
+      if (!video.buffered.length) return;
+      const end = video.buffered.end(video.buffered.length - 1);
+      const lag = end - video.currentTime;
+      if (lag > 1.5) video.currentTime = end - 0.1;
+      else if (lag > 0.6) video.playbackRate = 1.5;
+      else if (lag > 0.25) video.playbackRate = 1.2;
+      else video.playbackRate = 1;
+      if (video.paused) video.play().catch(() => {});
+    }, 200);
+    watchdog = setTimeout(() => { if (drawn === 0) fail(); }, 8000);
+    video.play().catch(() => {});
+    schedule();
+    return true;
+  };
+
+  try {
+    const res = await fetch(url, { signal: ac2.signal });
+    if (res.status === 401) { handleKickedOut(); return 'done'; }
+    if (!res.ok) return 'fallback';
+    const reader = res.body.getReader();
+    let buf = new Uint8Array(0);
+    let skippedHeader = false;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytesInSec += value.length;
+      const next = new Uint8Array(buf.length + value.length);
+      next.set(buf); next.set(value, buf.length);
+      buf = next;
+      if (!skippedHeader) {
+        if (buf.length < 12) continue;
+        buf = buf.subarray(12);
+        skippedHeader = true;
+      }
+      while (buf.length >= 12) {
+        const dv = new DataView(buf.buffer, buf.byteOffset, 12);
+        const w = dv.getUint16(0, true);
+        const h = dv.getUint16(2, true);
+        const len = dv.getUint32(4, true);
+        const seq = dv.getUint32(8, true);
+        if (buf.length < 12 + len) break;
+        const enc = buf.subarray(12, 12 + len);
+        buf = buf.subarray(12 + len);
+        if (len < 2 || w === 0 || h === 0) continue;
+        screenW = w; screenH = h;
+        const nonce12 = new Uint8Array(12);
+        new DataView(nonce12.buffer).setUint32(0, seq, true);
+        const plain = chacha20Xor(streamKey, 0, nonce12, enc);
+        const key = (plain[0] & 1) === 1;
+        const nalus = splitAnnexB(plain.subarray(1));
+        let sps = null, pps = null;
+        const vcl = [];
+        for (const n of nalus) {
+          const t = n[0] & 0x1f;
+          if (t === 7) sps = n;
+          else if (t === 8) pps = n;
+          else if (t !== 9) vcl.push(n);
+        }
+        if (!sb) {
+          if (!key || !sps || !pps) continue; // 等第一个关键帧(含 SPS/PPS)
+          if (!(await setupPlayer(sps, pps, w, h))) return 'fallback';
+        }
+        if (vcl.length) {
+          queue.push(buildH264Fragment(vcl, key, fpsDur, fragSeq++, decodeTime));
+          decodeTime += fpsDur;
+          pump();
+          framesInSec++;
+        }
+      }
+      const now = performance.now();
+      if (now - lastStat >= 1000) {
+        const kbps = (bytesInSec / 1024 / ((now - lastStat) / 1000)).toFixed(0);
+        statEl.textContent = `${screenW}x${screenH} · ${framesInSec} FPS · ${kbps} KB/s (H264)`;
+        bytesInSec = 0; framesInSec = 0; lastStat = now;
+      }
+    }
+    if (fallback) return 'fallback';
+    if (!ac.signal.aborted && sessionToken) {
+      try {
+        const stRes = await fetch('/api/auth_status?token=' + encodeURIComponent(sessionToken));
+        const stData = await stRes.json();
+        if (!stData || stData.status !== 'approved') handleKickedOut();
+      } catch (_) {}
+    }
+    return 'done';
+  } catch (e) {
+    if (!fallback && e.name !== 'AbortError') {
+      statEl.textContent = '已断开: ' + (e.message || e);
+    }
+  } finally {
+    cleanup();
+  }
+  return fallback ? 'fallback' : 'done';
+}
+
 async function startStream() {
   if (streamAbort) streamAbort.abort();
   streamAbort = new AbortController();
@@ -790,6 +1069,15 @@ async function startStream() {
   const q = document.getElementById('sel-quality').value;
   const s = document.getElementById('sel-scale').value;
   const url = `/s/${encodeURIComponent(sessionToken)}/${fps}/${q}/${s}/${showRemoteCursor ? 1 : 0}/live.avi`;
+
+  // 优先 H264 + MSE（明文 HTTP 下可用）；服务端不支持/浏览器不支持/出错则回退 JPEG。
+  if (h264Enabled && window.MediaSource) {
+    const myAbort = streamAbort;
+    const h264Url = `/s/${encodeURIComponent(sessionToken)}/${fps}/${q}/${s}/${showRemoteCursor ? 1 : 0}/liveh264.avi`;
+    const r = await streamH264(h264Url, myAbort, fps);
+    if (r !== 'fallback' || myAbort !== streamAbort || myAbort.signal.aborted) return;
+    h264Enabled = false;
+  }
 
   let bytesInSec = 0, framesInSec = 0, lastStatTime = performance.now();
   try {
