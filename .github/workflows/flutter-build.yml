@@ -116,6 +116,13 @@ jobs:
             $env:PATH = "$env:FLUTTER_ROOT\bin;$env:PATH"
             "$env:FLUTTER_ROOT\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
+          if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
+            $fallback = "C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin"
+            if (Test-Path "$fallback/flutter.bat") {
+              $env:PATH = "$fallback;$env:PATH"
+              "$fallback" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
           flutter doctor -v
           flutter precache --windows
           for ($i = 0; $i -lt 5; $i++) {
