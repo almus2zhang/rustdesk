@@ -3708,7 +3708,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               fontSize: 12, color: Colors.white70),
                         ),
                         onPressed: () {
-                          gFFI.canvasModel.startAppDockRefresh();
                           bind.sessionPeerOption(
                             sessionId: gFFI.sessionId,
                             name: 'get_window_list',
@@ -4044,34 +4043,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       },
                     ),
             ),
-            Obx(() => IconButton(
-                  padding: const EdgeInsets.all(4),
-                  icon: gFFI.canvasModel.appDockRefreshing.value
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            valueColor:
-                                AlwaysStoppedAnimation<Color>(Colors.white70),
-                          ),
-                        )
-                      : const Icon(Icons.refresh,
-                          color: Colors.white70, size: 20),
-                  tooltip: localeName.startsWith('zh')
-                      ? '刷新程序列表'
-                      : 'Refresh App List',
-                  onPressed: gFFI.canvasModel.appDockRefreshing.value
-                      ? null
-                      : () {
-                          gFFI.canvasModel.startAppDockRefresh();
-                          bind.sessionPeerOption(
-                            sessionId: gFFI.sessionId,
-                            name: 'get_window_list',
-                            value: '',
-                          );
-                        },
-                )),
             // Right compact action menu
             PopupMenuButton<String>(
               key: _dockMenuKey,
@@ -4102,7 +4073,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   }
                   if (mounted) setState(() {});
                 } else if (val == 'refresh') {
-                  gFFI.canvasModel.startAppDockRefresh();
                   bind.sessionPeerOption(
                     sessionId: gFFI.sessionId,
                     name: 'get_window_list',
