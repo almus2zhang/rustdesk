@@ -664,6 +664,7 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'screenshot') {
         _handleScreenshot(evt, sessionId, peerId);
       } else if (name == 'window_list') {
+        parent.target?.canvasModel.finishAppDockRefresh();
         _handleWindowList(evt, sessionId, peerId);
       } else if (name == 'window_closed') {
         _handleWindowClosed(sessionId);
@@ -3075,6 +3076,23 @@ class CanvasModel with ChangeNotifier {
 
   // Single App Mode & Dock state
   final Rx<List<dynamic>> appWindowList = Rx<List<dynamic>>([]);
+  final RxBool appDockRefreshing = false.obs;
+  Timer? _appDockRefreshTimer;
+
+  void startAppDockRefresh() {
+    appDockRefreshing.value = true;
+    _appDockRefreshTimer?.cancel();
+    _appDockRefreshTimer = Timer(const Duration(seconds: 5), () {
+      appDockRefreshing.value = false;
+    });
+  }
+
+  void finishAppDockRefresh() {
+    _appDockRefreshTimer?.cancel();
+    _appDockRefreshTimer = null;
+    appDockRefreshing.value = false;
+  }
+
   final RxBool selectedAppMinimized = false.obs;
   final RxBool selectedAppClosed = false.obs;
   final RxBool switchingApp = false.obs;
