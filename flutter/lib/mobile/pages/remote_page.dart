@@ -173,6 +173,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final RxBool _frostMaskActive = false.obs;
   bool _frostMaskInitialized = false;
   bool _frostMaskMicArmed = false;
+  bool _frostMaskUserDismissed = false;
 
   Rect _getLeftAnchorZoneRect(Size size) {
     final bottom = gFFI.ffiModel.anchorZoneBottom.value;
@@ -476,6 +477,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (_frostMaskMicArmed && _frostMaskActive.value) {
         _frostMaskMicArmed = false;
         _frostMaskActive.value = false;
+        _frostMaskUserDismissed = true;
       }
       return;
     }
@@ -483,6 +485,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (_frostMaskMicArmed) {
         _frostMaskMicArmed = false;
         _frostMaskActive.value = false;
+        _frostMaskUserDismissed = true;
         return;
       }
       _frostMaskMicArmed = true;
@@ -2976,9 +2979,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       ));
       if (!_frostMaskInitialized && gFFI.ffiModel.pi.displays.isNotEmpty) {
         _frostMaskInitialized = true;
-        if (gFFI.ffiModel.pi.platformAdditions['default_frost_mask'] == true) {
+        // Only show the mask once per connection: never re-activate after the
+        // user unlocked it, and skip single app mode where keyboard/fullscreen
+        // transitions rebuild this page and used to bring the mask back.
+        if (!isSingleApp &&
+            !_frostMaskUserDismissed &&
+            gFFI.ffiModel.pi.platformAdditions['default_frost_mask'] == true) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _frostMaskActive.value = true;
+            if (mounted &&
+                !_frostMaskUserDismissed &&
+                !_frostMaskActive.value) {
+              _frostMaskActive.value = true;
+            }
           });
         }
       }
@@ -3001,8 +3013,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           child: _buildSingleAppDockBar(context),
         ));
       }
+      // Keep the dock clickable while the mask is on, so the three-dot menu
+      // can still exit single app mode. The mask covers only the canvas area.
+      final maskBottom = showBottomDock ? gFFI.canvasModel.singleAppDockHeight : 0.0;
       paints.add(Obx(() => _frostMaskActive.value
-          ? Positioned.fill(
+          ? Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              bottom: maskBottom,
               child: AbsorbPointer(
                 absorbing: true,
                 child: BackdropFilter(
