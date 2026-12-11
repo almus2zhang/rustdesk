@@ -3059,6 +3059,48 @@ pub fn main_get_common(key: String) -> String {
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         return "{}".to_owned();
+    } else if let Some(hwnd_str) = key.strip_prefix("avi-target-preview:") {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let hwnd = hwnd_str.trim().parse::<usize>().unwrap_or(0);
+            if let Some((_, _, w, h, bgra)) = crate::platform::capture_window_bitmap(hwnd, true) {
+                let mut rgba = Vec::with_capacity(bgra.len());
+                for px in bgra.chunks_exact(4) {
+                    rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                }
+                let mut image = image::RgbaImage::from_raw(w as u32, h as u32, rgba);
+                if let Some(ref mut img) = image {
+                    let max_dim = 960u32;
+                    let sw = img.width();
+                    let sh = img.height();
+                    if sw > max_dim || sh > max_dim {
+                        let scale = (max_dim as f32 / sw.max(sh) as f32).min(1.0);
+                        let nw = ((sw as f32 * scale).round() as u32).max(1);
+                        let nh = ((sh as f32 * scale).round() as u32).max(1);
+                        *img = image::DynamicImage::ImageRgba8(img.clone())
+                            .resize(nw, nh, image::imageops::FilterType::Triangle)
+                            .to_rgba8();
+                    }
+                }
+                if let Some(img) = image {
+                    let mut png = Vec::new();
+                    if image::DynamicImage::ImageRgba8(img)
+                        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageOutputFormat::Png)
+                        .is_ok()
+                    {
+                        return serde_json::json!({
+                            "image": format!("data:image/png;base64,{}", hbb_common::base64::encode(&png)),
+                            "w": w,
+                            "h": h,
+                        })
+                        .to_string();
+                    }
+                }
+            }
+            return serde_json::json!({ "image": "", "w": 0, "h": 0 }).to_string();
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "{}".to_owned();
     } else if key == "share-cache-dir" {
         #[cfg(target_os = "windows")]
         return crate::platform::get_share_cache_dir()

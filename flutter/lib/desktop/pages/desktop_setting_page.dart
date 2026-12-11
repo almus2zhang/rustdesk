@@ -3218,6 +3218,21 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                         groupValue: selected,
                         onChanged: (v) =>
                             setDialogState(() => selected = v ?? ''),
+                        trailing: IconButton(
+                          tooltip: '裁切画面',
+                          icon: const Icon(Icons.crop, size: 18),
+                          onPressed: () async {
+                            final target =
+                                'window:${w['hwnd']}|${w['name'] ?? ""}';
+                            setDialogState(() => selected = target);
+                            await bind.mainSetOption(
+                                key: 'web-avi-target', value: target);
+                            if (ctx.mounted) {
+                              await _showWebAviCropEditor(
+                                  ctx, w['hwnd'].toString(), '${w['name'] ?? ""}');
+                            }
+                          },
+                        ),
                       ),
                 ],
               ],
@@ -3234,6 +3249,196 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
         ],
       );
     });
+  }
+
+  Future<void> _showWebAviCropEditor(
+      BuildContext context, String hwnd, String procName) async {
+    String preview = '';
+    int srcW = 0;
+    int srcH = 0;
+    try {
+      final raw = bind.mainGetCommonSync(key: 'avi-target-preview:$hwnd');
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        preview = decoded['image'] ?? '';
+        srcW = decoded['w'] ?? 0;
+        srcH = decoded['h'] ?? 0;
+      }
+    } catch (_) {}
+
+    final key = 'web-avi-crop:$procName';
+    int cropL = 0, cropT = 0, cropR = 0, cropB = 0;
+    final saved = bind.mainGetOptionSync(key: key).trim();
+    final parts = saved.split(',');
+    if (parts.length == 4) {
+      final vals = parts.map((e) => int.tryParse(e.trim()) ?? 0).toList();
+      cropL = vals[0];
+      cropT = vals[1];
+      cropR = vals[2];
+      cropB = vals[3];
+    }
+
+    const minVisible = 200;
+    final ok = await showDialog<bool>(
+          context: context,
+          builder: (dialogCtx) => StatefulBuilder(
+            builder: (ctx, setCropState) {
+              const boxW = 720.0;
+              const boxH = 420.0;
+              final scale = srcW > 0 && srcH > 0
+                  ? (boxW / srcW < boxH / srcH ? boxW / srcW : boxH / srcH)
+                  : 1.0;
+              final dispW = srcW * scale;
+              final dispH = srcH * scale;
+
+              void applyDrag(String side, double deltaPx) {
+                if (srcW <= minVisible || srcH <= minVisible) return;
+                final delta = (deltaPx / scale).round();
+                int l = cropL, t = cropT, r = cropR, b = cropB;
+                if (side == 'L') l = cropL + delta;
+                if (side == 'R') r = cropR - delta;
+                if (side == 'T') t = cropT + delta;
+                if (side == 'B') b = cropB - delta;
+                l = l.clamp(0, srcW - r - minVisible);
+                r = r.clamp(0, srcW - l - minVisible);
+                t = t.clamp(0, srcH - b - minVisible);
+                b = b.clamp(0, srcH - t - minVisible);
+                if (l != cropL || t != cropT || r != cropR || b != cropB) {
+                  setCropState(() {
+                    cropL = l;
+                    cropT = t;
+                    cropR = r;
+                    cropB = b;
+                  });
+                }
+              }
+
+              Widget handle(String side) {
+                final isV = side == 'L' || side == 'R';
+                final double pos = side == 'L'
+                    ? cropL * scale
+                    : side == 'R'
+                        ? (srcW - cropR) * scale
+                        : side == 'T'
+                            ? cropT * scale
+                            : (srcH - cropB) * scale;
+                return Positioned(
+                  left: isV ? pos.clamp(0.0, dispW - 12) : 0,
+                  top: isV ? 0 : pos.clamp(0.0, dispH - 12),
+                  width: isV ? 12 : dispW,
+                  height: isV ? dispH : 12,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragUpdate: isV
+                        ? (d) => applyDrag(side, d.primaryDelta ?? 0)
+                        : null,
+                    onVerticalDragUpdate: isV
+                        ? null
+                        : (d) => applyDrag(side, d.primaryDelta ?? 0),
+                    child: Container(
+                      color: Colors.cyanAccent.withOpacity(0.55),
+                    ),
+                  ),
+                );
+              }
+
+              return AlertDialog(
+                title: Text('裁切画面 - $procName'),
+                content: SizedBox(
+                  width: 760,
+                  child: preview.isEmpty
+                      ? Text('无法获取窗口预览')
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: boxW,
+                              height: boxH,
+                              child: Center(
+                                child: SizedBox(
+                                  width: dispW,
+                                  height: dispH,
+                                  child: Stack(
+                                    children: [
+                                      Positioned.fill(
+                                        child: preview.startsWith('data:')
+                                            ? Image.memory(
+                                                base64Decode(preview.split(',').last),
+                                                fit: BoxFit.fill,
+                                                errorBuilder: (_, __, ___) =>
+                                                    const Icon(Icons.broken_image),
+                                              )
+                                            : Image.network(preview,
+                                                fit: BoxFit.fill,
+                                                errorBuilder: (_, __, ___) =>
+                                                    const Icon(Icons.broken_image)),
+                                      ),
+                                      // dim cropped areas
+                                      Positioned(
+                                        left: 0,
+                                        top: 0,
+                                        width: dispW,
+                                        height: cropT * scale,
+                                        child: Container(color: Colors.black54),
+                                      ),
+                                      Positioned(
+                                        left: 0,
+                                        top: (srcH - cropB) * scale,
+                                        width: dispW,
+                                        height: cropB * scale,
+                                        child: Container(color: Colors.black54),
+                                      ),
+                                      Positioned(
+                                        left: 0,
+                                        top: cropT * scale,
+                                        width: cropL * scale,
+                                        height: (srcH - cropT - cropB) * scale,
+                                        child: Container(color: Colors.black54),
+                                      ),
+                                      Positioned(
+                                        left: (srcW - cropR) * scale,
+                                        top: cropT * scale,
+                                        width: cropR * scale,
+                                        height: (srcH - cropT - cropB) * scale,
+                                        child: Container(color: Colors.black54),
+                                      ),
+                                      handle('L'),
+                                      handle('R'),
+                                      handle('T'),
+                                      handle('B'),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text('左 $cropL  上 $cropT  右 $cropR  下 $cropB'
+                                '    可见 ${srcW - cropL - cropR}x${srcH - cropT - cropB}'),
+                          ],
+                        ),
+                ),
+                actions: [
+                  TextButton(
+                      onPressed: () {
+                        cropL = cropT = cropR = cropB = 0;
+                        setCropState(() {});
+                      },
+                      child: const Text('重置')),
+                  dialogButton('Cancel', onPressed: () => Navigator.pop(dialogCtx, false),
+                      isOutline: true),
+                  dialogButton('OK', onPressed: () => Navigator.pop(dialogCtx, true)),
+                ],
+              );
+            },
+          ),
+        ) ??
+        false;
+
+    if (ok) {
+      await bind.mainSetOption(
+          key: key, value: '$cropL,$cropT,$cropR,$cropB');
+      if (context.mounted) setState(() {});
+    }
   }
 
   void _showStunKeepaliveDialog(BuildContext context) {

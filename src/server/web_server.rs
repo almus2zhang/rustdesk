@@ -275,6 +275,8 @@ lazy_static::lazy_static! {
     static ref WEB_META_LOCK: Mutex<()> = Mutex::new(());
     static ref IP_GEO_CACHE: Mutex<HashMap<String, String>> = Mutex::new(HashMap::new());
     static ref DISPLAY_SIZE: Mutex<(i32, i32)> = Mutex::new((1920, 1080));
+    // (window origin x/y, crop left/top) for mapping web input back to screen coordinates.
+    static ref CROP_ORIGIN: Mutex<(i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0));
     static ref TUNNEL_PENDING: Mutex<HashMap<String, (Instant, TcpStream, bool)>> = Mutex::new(HashMap::new());
     static ref TUNNEL_ACTIVE: Mutex<HashMap<String, ActiveTunnel>> = Mutex::new(HashMap::new());
 }
@@ -3525,6 +3527,54 @@ fn resolve_avi_window_hwnd(spec: &str, cached_hwnd: &mut usize) -> usize {
     0
 }
 
+/// Returns (left, top, right, bottom) crop for the current window target.
+/// Values are absolute pixels stored per process name under `web-avi-crop:<name>`.
+fn resolve_avi_crop(spec: &str) -> (usize, usize, usize, usize) {
+    let rest = spec.strip_prefix("window:").unwrap_or("").trim();
+    let proc_name = match rest.split_once('|') {
+        Some((_, n)) => n.trim(),
+        None => "",
+    };
+    if proc_name.is_empty() {
+        return (0, 0, 0, 0);
+    }
+    let raw = Config::get_option(&format!("web-avi-crop:{}", proc_name));
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.len() != 4 {
+        return (0, 0, 0, 0);
+    }
+    let mut vals = [0usize; 4];
+    for (i, p) in parts.iter().enumerate() {
+        match p.trim().parse::<i64>() {
+            Ok(v) if v > 0 => vals[i] = v as usize,
+            _ => return (0, 0, 0, 0),
+        }
+    }
+    (vals[0], vals[1], vals[2], vals[3])
+}
+
+/// Clamp crop so the visible area keeps at least min_w x min_h pixels.
+fn clamp_avi_crop(w: usize, h: usize, l: usize, t: usize, r: usize, b: usize) -> (usize, usize, usize, usize) {
+    const MIN: usize = 200;
+    if w <= MIN || h <= MIN {
+        return (0, 0, 0, 0);
+    }
+    let (mut l, mut t, mut r, mut b) = (l, t, r, b);
+    if l + r > w - MIN {
+        let total = l + r;
+        let keep = w - MIN;
+        l = (l * keep / total).min(keep);
+        r = keep - l;
+    }
+    if t + b > h - MIN {
+        let total = t + b;
+        let keep = h - MIN;
+        t = (t * keep / total).min(keep);
+        b = keep - t;
+    }
+    (l, t, r, b)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_and_send_avi_frame(
     bgra: &[u8],
@@ -3645,14 +3695,27 @@ fn capture_loop(
                     if let Some((wx, wy, w, h, bgra)) =
                         crate::platform::capture_window_bitmap(hwnd, true)
                     {
-                        *DISPLAY_SIZE.lock().unwrap() = (w as i32, h as i32);
+                        let (cl, ct, cr, cb) = {
+                            let (l, t, r, b) = resolve_avi_crop(&target_cfg);
+                            clamp_avi_crop(w, h, l, t, r, b)
+                        };
+                        // Slice from the crop origin but keep the original stride so
+                        // sampling, hash and cursor math all use cropped coordinates.
+                        // Even-align the visible size for the H264 encoder path.
+                        let cw = ((w - cl - cr) & !1).max(200);
+                        let ch = ((h - ct - cb) & !1).max(200);
+                        let stride = w * 4;
+                        let crop_off = ct * stride + cl * 4;
+                        let cropped = &bgra[crop_off..];
+                        *DISPLAY_SIZE.lock().unwrap() = (cw as i32, ch as i32);
+                        *CROP_ORIGIN.lock().unwrap() = (wx, wy, cl as i32, ct as i32);
                         if !encode_and_send_avi_frame(
-                            &bgra,
-                            w,
-                            h,
-                            w * 4,
-                            wx,
-                            wy,
+                            cropped,
+                            cw,
+                            ch,
+                            stride,
+                            wx + cl as i32,
+                            wy + ct as i32,
                             quality,
                             scale,
                             show_cursor,
@@ -3706,6 +3769,7 @@ fn capture_loop(
         let disp_h = display.height() as i32;
         let (disp_ox, disp_oy) = display.origin();
         *DISPLAY_SIZE.lock().unwrap() = (disp_w, disp_h);
+        *CROP_ORIGIN.lock().unwrap() = (0, 0, 0, 0);
 
         let mut capturer = match scrap::Capturer::new(display) {
             Ok(c) => c,
@@ -4021,11 +4085,20 @@ fn capture_loop_h264(
                 let frame_start = Instant::now();
                 let hwnd = resolve_avi_window_hwnd(&target_cfg, &mut cached_hwnd);
                 if hwnd != 0 {
-                    if let Some((_wx, _wy, w, h, bgra)) =
+                    if let Some((wx, wy, w, h, bgra)) =
                         crate::platform::capture_window_bitmap(hwnd, true)
                     {
-                        *DISPLAY_SIZE.lock().unwrap() = (w as i32, h as i32);
-                        if !pipe.push_bgra(&bgra, w, h, w * 4) {
+                        let (cl, ct, cr, cb) = {
+                            let (l, t, r, b) = resolve_avi_crop(&target_cfg);
+                            clamp_avi_crop(w, h, l, t, r, b)
+                        };
+                        let cw = ((w - cl - cr) & !1).max(200);
+                        let ch = ((h - ct - cb) & !1).max(200);
+                        let stride = w * 4;
+                        let cropped = &bgra[ct * stride + cl * 4..];
+                        *DISPLAY_SIZE.lock().unwrap() = (cw as i32, ch as i32);
+                        *CROP_ORIGIN.lock().unwrap() = (wx, wy, cl as i32, ct as i32);
+                        if !pipe.push_bgra(cropped, cw, ch, stride) {
                             return;
                         }
                         if !pipe.emit(&tx) {
@@ -4068,6 +4141,7 @@ fn capture_loop_h264(
         };
         let display = displays.remove(idx);
         *DISPLAY_SIZE.lock().unwrap() = (display.width() as i32, display.height() as i32);
+        *CROP_ORIGIN.lock().unwrap() = (0, 0, 0, 0);
 
         let mut capturer = match scrap::Capturer::new(display) {
             Ok(c) => c,
@@ -4352,6 +4426,7 @@ async fn handle_input_stream(
 fn dispatch_web_input(val: &serde_json::Value) {
     let typ = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let (dw, dh) = *DISPLAY_SIZE.lock().unwrap();
+    let (ox, oy, _, _) = *CROP_ORIGIN.lock().unwrap();
 
     match typ {
         "move_rel" => {
@@ -4370,8 +4445,8 @@ fn dispatch_web_input(val: &serde_json::Value) {
                 val.get("x").and_then(|v| v.as_f64()),
                 val.get("y").and_then(|v| v.as_f64()),
             ) {
-                let px = (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
-                let py = (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
+                let px = ox + (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
+                let py = oy + (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
                 if typ == "move" || typ == "down" {
                     let mut move_evt = MouseEvent::new();
                     move_evt.mask = MOUSE_TYPE_MOVE;
@@ -4402,8 +4477,8 @@ fn dispatch_web_input(val: &serde_json::Value) {
                 val.get("x").and_then(|v| v.as_f64()),
                 val.get("y").and_then(|v| v.as_f64()),
             ) {
-                let px = (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
-                let py = (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
+                let px = ox + (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
+                let py = oy + (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
                 let btn = match val.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
                     "right" => MOUSE_BUTTON_RIGHT,
                     "middle" => MOUSE_BUTTON_WHEEL,
