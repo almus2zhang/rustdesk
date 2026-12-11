@@ -3208,31 +3208,42 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                     if (w is Map)
                       RadioListTile<String>(
                         dense: true,
-                        title: Text(
-                          '${(w['title'] ?? '').toString().isNotEmpty ? w['title'] : w['name']}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        title: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${(w['title'] ?? '').toString().isNotEmpty ? w['title'] : w['name']}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            SizedBox(
+                              width: 32,
+                              height: 32,
+                              child: IconButton(
+                                padding: EdgeInsets.zero,
+                                tooltip: '裁切画面',
+                                icon: const Icon(Icons.crop, size: 18),
+                                onPressed: () async {
+                                  final target =
+                                      'window:${w['hwnd']}|${w['name'] ?? ""}';
+                                  setDialogState(() => selected = target);
+                                  await bind.mainSetOption(
+                                      key: 'web-avi-target', value: target);
+                                  if (ctx.mounted) {
+                                    await _showWebAviCropEditor(ctx,
+                                        w['hwnd'].toString(), '${w['name'] ?? ""}');
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
                         ),
                         subtitle: Text('${w['name'] ?? ""}'),
                         value: 'window:${w['hwnd']}|${w['name'] ?? ""}',
                         groupValue: selected,
                         onChanged: (v) =>
                             setDialogState(() => selected = v ?? ''),
-                        trailing: IconButton(
-                          tooltip: '裁切画面',
-                          icon: const Icon(Icons.crop, size: 18),
-                          onPressed: () async {
-                            final target =
-                                'window:${w['hwnd']}|${w['name'] ?? ""}';
-                            setDialogState(() => selected = target);
-                            await bind.mainSetOption(
-                                key: 'web-avi-target', value: target);
-                            if (ctx.mounted) {
-                              await _showWebAviCropEditor(
-                                  ctx, w['hwnd'].toString(), '${w['name'] ?? ""}');
-                            }
-                          },
-                        ),
                       ),
                 ],
               ],
