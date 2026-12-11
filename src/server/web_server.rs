@@ -3276,7 +3276,11 @@ async fn handle_live_audio(
         .unwrap()
         .subscribe(crate::server::audio_service::NAME, conn.clone(), true);
 
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+    // Unbounded queue: the Opus decoder thread never blocks on a slow HTTP
+    // writer. The writer coalesces queued packets into a single write and drops
+    // older frames when the queue grows, so latency does not accumulate.
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    const MAX_AUDIO_BATCH: usize = 4;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = stop.clone();
     // Shared format so silence keepalive frames match the negotiated format.
@@ -3348,7 +3352,7 @@ async fn handle_live_audio(
                     for s in &pcm[..total] {
                         pkt.extend_from_slice(&s.to_le_bytes());
                     }
-                    if tx.blocking_send(pkt).is_err() {
+                    if tx.send(pkt).is_err() {
                         break;
                     }
                 }
@@ -3362,7 +3366,23 @@ async fn handle_live_audio(
         tokio::select! {
             pkt = rx.recv() => {
                 let Some(pkt) = pkt else { break };
-                if stream.write_all(&pkt).await.is_err() {
+                // Coalesce queued frames into a single write to avoid many small
+                // TCP packets (TCP_NODELAY is enabled). Frames beyond the batch
+                // limit are the oldest ones and are dropped, so a slow writer
+                // cannot turn into ever-growing audio latency.
+                let mut batch = Vec::with_capacity(pkt.len() * MAX_AUDIO_BATCH);
+                batch.extend_from_slice(&pkt);
+                let mut count = 1;
+                while count < MAX_AUDIO_BATCH {
+                    match rx.try_recv() {
+                        Ok(more) => {
+                            batch.extend_from_slice(&more);
+                            count += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if stream.write_all(&batch).await.is_err() {
                     break;
                 }
             }

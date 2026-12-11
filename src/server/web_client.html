@@ -235,10 +235,17 @@ let audioRate = 48000;
 let audioCh = 2;
 let audioNextTime = 0;
 let audioMuted = false;
+// Jitter buffer: keep a steady lead time so late frames no longer create gaps.
+const AUDIO_TARGET_SEC = 0.3;
+const AUDIO_MAX_SEC = 1.2;
+let audioQueue = [];
+let audioQueueSec = 0;
+let audioPumpTimer = null;
 
 function ensureAudio(rate, ch) {
   if (audioCtx && audioRate === rate && audioCh === ch) return;
   if (audioCtx) { try { audioCtx.close(); } catch (_) {} }
+  if (audioPumpTimer) { clearInterval(audioPumpTimer); audioPumpTimer = null; }
   audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: rate });
   audioGain = audioCtx.createGain();
   audioGain.gain.value = audioMuted ? 0 : 1;
@@ -246,25 +253,68 @@ function ensureAudio(rate, ch) {
   audioRate = rate;
   audioCh = ch;
   audioNextTime = 0;
+  audioQueue = [];
+  audioQueueSec = 0;
+  audioPumpTimer = setInterval(pumpAudioFrames, 25);
   audioCtx.resume().catch(() => {});
+}
+
+function scheduleAudioFrame(frame) {
+  const buf = audioCtx.createBuffer(audioCh, frame.frames, audioRate);
+  for (let c = 0; c < audioCh; c++) {
+    const dst = buf.getChannelData(c);
+    for (let i = 0; i < frame.frames; i++) dst[i] = frame.f32[i * audioCh + c];
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audioGain);
+  src.start(audioNextTime);
+  audioNextTime += frame.duration;
+}
+
+function pumpAudioFrames() {
+  if (!audioCtx || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  if (audioNextTime === 0) {
+    // Wait until the target backlog is buffered before starting playback.
+    if (audioQueueSec < AUDIO_TARGET_SEC) return;
+    audioNextTime = now + 0.02;
+  } else if (audioNextTime < now) {
+    // Real starvation (queue ran dry). Resync with a small lead instead of
+    // resetting on every late frame, so normal jitter does not create gaps.
+    audioNextTime = now + 0.04;
+  }
+  // Schedule just enough frames to keep a steady lead time.
+  while (audioQueue.length && audioNextTime <= now + AUDIO_TARGET_SEC) {
+    const frame = audioQueue.shift();
+    audioQueueSec -= frame.duration;
+    scheduleAudioFrame(frame);
+  }
 }
 
 function playPCM(f32, rate, ch) {
   if (!audioCtx || f32.length === 0) return;
   const frames = Math.floor(f32.length / ch);
   if (frames <= 0) return;
-  const buf = audioCtx.createBuffer(ch, frames, rate);
-  for (let c = 0; c < ch; c++) {
-    const dst = buf.getChannelData(c);
-    for (let i = 0; i < frames; i++) dst[i] = f32[i * ch + c];
+  const duration = frames / rate;
+  audioQueue.push({ f32, frames, duration });
+  audioQueueSec += duration;
+  // Bound the backlog: drop the oldest frames when the queue grows too large,
+  // so a slow network never turns into ever-growing audio delay.
+  while (audioQueue.length > 1 && audioQueueSec > AUDIO_MAX_SEC) {
+    const old = audioQueue.shift();
+    audioQueueSec -= old.duration;
   }
-  const src = audioCtx.createBufferSource();
-  src.buffer = buf;
-  src.connect(audioGain);
-  const now = audioCtx.currentTime;
-  if (audioNextTime < now) audioNextTime = now + 0.02; // drop scheduled backlog
-  src.start(audioNextTime);
-  audioNextTime += buf.duration;
+  pumpAudioFrames();
+}
+
+function stopAudioPlayback() {
+  if (audioPumpTimer) { clearInterval(audioPumpTimer); audioPumpTimer = null; }
+  audioQueue = [];
+  audioQueueSec = 0;
+  audioNextTime = 0;
+  if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+  audioGain = null;
 }
 
 async function startAudio() {
@@ -839,7 +889,7 @@ function handleKickedOut() {
   if (inputAbort) inputAbort.abort();
   inputWriter = null;
   showLocalCursor(false);
-  if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+  stopAudioPlayback();
   sessionToken = '';
   streamKey = null;
   viewerWrap.style.display = 'none';
@@ -871,7 +921,7 @@ document.getElementById('btn-disc').onclick = () => {
   if (inputAbort) inputAbort.abort();
   inputWriter = null;
   showLocalCursor(false);
-  if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+  stopAudioPlayback();
   logoutWebSession();
   viewerWrap.style.display = 'none';
   resetToLoginForm(false);
