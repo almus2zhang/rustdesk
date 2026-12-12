@@ -2918,8 +2918,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ? _buildFloatingEscKeyContent()
             : const SizedBox.shrink()),
       ));
-      // TEMP DIAGNOSTIC: right quick dot paint removed to isolate the
-      // touch-mode grey overlay regression introduced by d9d510e32.
+      if (!gFFI.ffiModel.touchMode &&
+          gFFI.ffiModel.leftAnchorZone.value &&
+          gFFI.ffiModel.rightQuickDotEnabled.value &&
+          _showRightQuickDot.value) {
+        paints.add(_buildRightQuickDot(size));
+      }
       final isSingleApp =
           gFFI.canvasModel.isSingleAppMode || widget.isMobileMode;
       // 单程序模式下目标程序最小化或退出后主机采不到画面，或用户主动打开全屏程序列表时，
