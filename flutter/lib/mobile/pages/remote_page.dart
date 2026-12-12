@@ -50,7 +50,7 @@ void _disableAndroidSoftKeyboard({bool? isKeyboardVisible}) {
 
 final RxBool _autoPopupKeyboardOnText = false.obs;
 final RxString _keyboardPopupMode = 'tap'.obs;
-final RxDouble _keyboardCursorMargin = 30.0.obs;
+final RxDouble _keyboardCursorMargin = 40.0.obs;
 final RxString _keyboardDismissMode = 'any'.obs;
 final RxInt _keyboardPopupDelayMs = 200.obs;
 
@@ -1029,8 +1029,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _keyboardPopupMode.value = 'tap';
     }
     _keyboardCursorMargin.value = (double.tryParse(
-            bind.mainGetLocalOption(key: 'keyboard_cursor_margin')) ??
-        30.0);
+                bind.mainGetLocalOption(key: 'keyboard_cursor_margin')) ??
+            40.0)
+        .clamp(40.0, 240.0)
+        .toDouble();
     _keyboardDismissMode.value =
         bind.mainGetLocalOption(key: 'keyboard_dismiss_mode');
     if (_keyboardDismissMode.value.isEmpty) {
@@ -1417,7 +1419,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _adjustCanvasForTextCursor([double? forcedKeyboardHeight]) {
     if (!_autoPopupKeyboardOnText.value) return;
-    if (!isTabletLayoutMode(context)) return;
     if (!gFFI.cursorModel.isTextCursor.value) return;
 
     final media = MediaQuery.of(context);
@@ -7009,8 +7010,10 @@ void showOptions(
     _keyboardPopupMode.value = 'tap';
   }
   _keyboardCursorMargin.value = (double.tryParse(
-          bind.mainGetLocalOption(key: 'keyboard_cursor_margin')) ??
-      30.0);
+              bind.mainGetLocalOption(key: 'keyboard_cursor_margin')) ??
+          40.0)
+      .clamp(40.0, 240.0)
+      .toDouble();
   _keyboardDismissMode.value =
       bind.mainGetLocalOption(key: 'keyboard_dismiss_mode');
   if (_keyboardDismissMode.value.isEmpty) {
@@ -7961,48 +7964,48 @@ void showOptions(
                       ],
                     ),
                     const SizedBox(height: 4.0),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          isZh ? '软键盘光标安全间距' : 'Keyboard cursor margin',
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                        Text(
+                          '${marginVal.round()} px',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.blue,
+                          ),
+                        ),
+                      ],
+                    ),
+                    SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 3.0,
+                        thumbShape:
+                            const RoundSliderThumbShape(enabledThumbRadius: 7.0),
+                      ),
+                      child: Slider(
+                        value: marginVal.clamp(40.0, 240.0),
+                        min: 40.0,
+                        max: 240.0,
+                        divisions: 40,
+                        label: '${marginVal.round()} px',
+                        onChanged: (val) {
+                          _keyboardCursorMargin.value = val;
+                        },
+                        onChangeEnd: (val) async {
+                          await bind.mainSetLocalOption(
+                            key: 'keyboard_cursor_margin',
+                            value: val.round().toString(),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 4.0),
                     if (_keyboardPopupMode.value == 'auto') ...[
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            isZh ? '软键盘光标安全间距' : 'Keyboard cursor margin',
-                            style: const TextStyle(fontSize: 14),
-                          ),
-                          Text(
-                            '${marginVal.round()} px',
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.blue,
-                            ),
-                          ),
-                        ],
-                      ),
-                      SliderTheme(
-                        data: SliderTheme.of(context).copyWith(
-                          trackHeight: 3.0,
-                          thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 7.0),
-                        ),
-                        child: Slider(
-                          value: marginVal.clamp(0.0, 120.0),
-                          min: 0.0,
-                          max: 120.0,
-                          divisions: 24,
-                          label: '${marginVal.round()} px',
-                          onChanged: (val) {
-                            _keyboardCursorMargin.value = val;
-                          },
-                          onChangeEnd: (val) async {
-                            await bind.mainSetLocalOption(
-                              key: 'keyboard_cursor_margin',
-                              value: val.round().toString(),
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 4.0),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [

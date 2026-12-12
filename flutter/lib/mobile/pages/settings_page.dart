@@ -742,18 +742,18 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       enhancementsTiles.add(_getPopupDialogRadioEntry(
         title: '软键盘光标间距 / Keyboard cursor margin',
         list: [
-          _RadioEntry('10 px', '10'),
-          _RadioEntry('20 px', '20'),
-          _RadioEntry('30 px (默认 / Default)', '30'),
-          _RadioEntry('40 px', '40'),
-          _RadioEntry('50 px', '50'),
+          _RadioEntry('40 px (默认 / Default)', '40'),
           _RadioEntry('60 px', '60'),
           _RadioEntry('80 px', '80'),
           _RadioEntry('100 px', '100'),
+          _RadioEntry('120 px', '120'),
+          _RadioEntry('160 px', '160'),
+          _RadioEntry('200 px', '200'),
+          _RadioEntry('240 px', '240'),
         ],
         getter: () {
           final m = bind.mainGetLocalOption(key: 'keyboard_cursor_margin');
-          if (m.isEmpty) return '30';
+          if (m.isEmpty) return '40';
           return m;
         },
         asyncSetter: (value) async {

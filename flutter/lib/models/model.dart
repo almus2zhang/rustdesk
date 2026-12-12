@@ -2890,9 +2890,13 @@ class CanvasModel with ChangeNotifier {
       }
       // Vertically, subtract the bottom keyboard inset (viewInsets.bottom) and any
       // bottom overlay (e.g. key-help tools) so the canvas is not covered.
-      final isTablet = isTabletLayoutMode(null);
-      double keyboardInset =
-          (isAndroid && isTablet) ? 0 : mediaData.viewInsets.bottom;
+      // Android no longer relies on Scaffold resize to avoid the keyboard
+      // (resizeToAvoidBottomInset is false), so it must not shrink the canvas by
+      // the keyboard inset either. Shrinking the canvas while the body stays
+      // full-screen used to leave a grey "mask" (the canvasColor background)
+      // above the soft keyboard on phones; the canvas is panned instead to keep
+      // the cursor visible.
+      double keyboardInset = isAndroid ? 0 : mediaData.viewInsets.bottom;
       h = h -
           keyboardInset -
           (parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ??
@@ -3974,8 +3978,12 @@ class CanvasModel with ChangeNotifier {
 
   void mobileFocusCanvasCursor() {
     _timerMobileFocusCanvasCursor?.cancel();
-    if (bind.mainGetLocalOption(key: 'auto_popup_keyboard_on_text') == 'true' &&
-        isTabletLayoutMode(null)) {
+    // With auto-popup enabled the cursor is kept above the keyboard by
+    // _adjustCanvasForTextCursor (honoring the user-configured cursor margin);
+    // centering the canvas here would fight that adjustment. This applies to
+    // phones and tablets alike now that the keyboard always floats above the
+    // canvas instead of squeezing it.
+    if (bind.mainGetLocalOption(key: 'auto_popup_keyboard_on_text') == 'true') {
       return;
     }
     _timerMobileFocusCanvasCursor =
