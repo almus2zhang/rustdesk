@@ -2888,26 +2888,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             top: posY,
             width: 1.0,
             height: 1.0,
-            // TEMP DIAGNOSTIC: Offstage keeps the focus/keyboard working but
-            // removes the field from compositing, to test for a GPU layer leak.
-            child: Offstage(
-              child: TextFormField(
-                textInputAction: TextInputAction.newline,
-                autocorrect: true,
-                enableSuggestions: true,
-                autofocus: true,
-                focusNode: _mobileFocusNode,
-                maxLines: null,
-                controller: _textController,
-                keyboardType: TextInputType.multiline,
-                showCursor: false,
-                enableInteractiveSelection: false,
-                cursorColor: Colors.transparent,
-                style: const TextStyle(color: Colors.transparent, fontSize: 1),
-                decoration: const InputDecoration.collapsed(hintText: ''),
-                onChanged: handleSoftKeyboardInput,
-              ).workaroundFreezeLinuxMint(),
-            ),
+            child: TextFormField(
+              textInputAction: TextInputAction.newline,
+              autocorrect: true,
+              enableSuggestions: true,
+              autofocus: true,
+              focusNode: _mobileFocusNode,
+              maxLines: null,
+              controller: _textController,
+              keyboardType: TextInputType.multiline,
+              showCursor: false,
+              enableInteractiveSelection: false,
+              cursorColor: Colors.transparent,
+              style: const TextStyle(color: Colors.transparent, fontSize: 1),
+              decoration: const InputDecoration.collapsed(hintText: ''),
+              onChanged: handleSoftKeyboardInput,
+            ).workaroundFreezeLinuxMint(),
           );
         }(),
       ];
@@ -2922,7 +2918,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ? _buildFloatingEscKeyContent()
             : const SizedBox.shrink()),
       ));
-      paints.add(_buildRightQuickDot(size));
+      // TEMP DIAGNOSTIC: right quick dot paint removed to isolate the
+      // touch-mode grey overlay regression introduced by d9d510e32.
       final isSingleApp =
           gFFI.canvasModel.isSingleAppMode || widget.isMobileMode;
       // 单程序模式下目标程序最小化或退出后主机采不到画面，或用户主动打开全屏程序列表时，
