@@ -3230,8 +3230,11 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                                   setDialogState(() => selected = target);
                                   await bind.mainSetOption(
                                       key: 'web-avi-target', value: target);
-                                  if (ctx.mounted) {
-                                    await _showWebAviCropEditor(ctx,
+                                  // Close the picker first so the crop editor
+                                  // opens on top instead of stacking behind it.
+                                  close();
+                                  if (context.mounted) {
+                                    await _showWebAviCropEditor(context,
                                         w['hwnd'].toString(), '${w['name'] ?? ""}');
                                   }
                                 },
@@ -3294,8 +3297,8 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
           context: context,
           builder: (dialogCtx) => StatefulBuilder(
             builder: (ctx, setCropState) {
-              const boxW = 720.0;
-              const boxH = 420.0;
+              const boxW = 960.0;
+              const boxH = 560.0;
               final scale = srcW > 0 && srcH > 0
                   ? (boxW / srcW < boxH / srcH ? boxW / srcW : boxH / srcH)
                   : 1.0;
@@ -3334,10 +3337,10 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                             ? cropT * scale
                             : (srcH - cropB) * scale;
                 return Positioned(
-                  left: isV ? pos.clamp(0.0, dispW - 12) : 0,
-                  top: isV ? 0 : pos.clamp(0.0, dispH - 12),
-                  width: isV ? 12 : dispW,
-                  height: isV ? dispH : 12,
+                  left: isV ? pos.clamp(0.0, dispW - 22) : 0,
+                  top: isV ? 0 : pos.clamp(0.0, dispH - 22),
+                  width: isV ? 22 : dispW,
+                  height: isV ? dispH : 22,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onHorizontalDragUpdate: isV
@@ -3356,7 +3359,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               return AlertDialog(
                 title: Text('裁切画面 - $procName'),
                 content: SizedBox(
-                  width: 760,
+                  width: 1000,
                   child: preview.isEmpty
                       ? Text('无法获取窗口预览')
                       : Column(
