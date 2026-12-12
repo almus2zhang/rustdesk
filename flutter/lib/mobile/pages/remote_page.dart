@@ -3016,7 +3016,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // Keep the dock clickable while the mask is on, so the three-dot menu
       // can still exit single app mode. The mask covers only the canvas area.
       final maskBottom = showBottomDock ? gFFI.canvasModel.singleAppDockHeight : 0.0;
-      paints.add(Obx(() => _frostMaskActive.value
+      paints.add(Obx(() => _frostMaskActive.value && !keyboardIsVisible
           ? Positioned(
               left: 0,
               right: 0,
@@ -4284,24 +4284,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ),
                   ),
                 ],
-                const PopupMenuDivider(height: 1),
-                PopupMenuItem(
-                  value: 'exit',
-                  child: Row(
-                    children: [
-                      const Icon(Icons.fullscreen,
-                          color: Colors.redAccent, size: 20),
-                      const SizedBox(width: 10),
-                      Text(
-                        localeName.startsWith('zh')
-                            ? '退出单程序 (全屏桌面)'
-                            : 'Exit Single App (Desktop)',
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 13),
-                      ),
-                    ],
+                // In temp full screen the "Single App View" item above already
+                // returns to the app view; offering "Exit Single App" here is
+                // misleading because the user is no longer in that view.
+                if (!gFFI.canvasModel.isSingleAppTempFullScreen) ...[
+                  const PopupMenuDivider(height: 1),
+                  PopupMenuItem(
+                    value: 'exit',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.fullscreen,
+                            color: Colors.redAccent, size: 20),
+                        const SizedBox(width: 10),
+                        Text(
+                          localeName.startsWith('zh')
+                              ? '退出单程序 (全屏桌面)'
+                              : 'Exit Single App (Desktop)',
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 13),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ],
