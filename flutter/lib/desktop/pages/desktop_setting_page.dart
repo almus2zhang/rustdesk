@@ -3281,8 +3281,10 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
     } catch (_) {}
 
     final key = 'web-avi-crop:$procName';
+    final hwndKey = 'web-avi-crop-hwnd:$hwnd';
     int cropL = 0, cropT = 0, cropR = 0, cropB = 0;
-    final saved = bind.mainGetOptionSync(key: key).trim();
+    var saved = bind.mainGetOptionSync(key: hwndKey).trim();
+    if (saved.isEmpty) saved = bind.mainGetOptionSync(key: key).trim();
     final parts = saved.split(',');
     if (parts.length == 4) {
       final vals = parts.map((e) => int.tryParse(e.trim()) ?? 0).toList();
@@ -3505,8 +3507,9 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
         false;
 
     if (ok) {
-      await bind.mainSetOption(
-          key: key, value: '$cropL,$cropT,$cropR,$cropB');
+      final crop = '$cropL,$cropT,$cropR,$cropB';
+      await bind.mainSetOption(key: key, value: crop);
+      await bind.mainSetOption(key: hwndKey, value: crop);
       if (context.mounted) setState(() {});
     }
   }

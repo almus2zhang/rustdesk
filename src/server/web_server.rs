@@ -3528,17 +3528,24 @@ fn resolve_avi_window_hwnd(spec: &str, cached_hwnd: &mut usize) -> usize {
 }
 
 /// Returns (left, top, right, bottom) crop for the current window target.
-/// Values are absolute pixels stored per process name under `web-avi-crop:<name>`.
+/// Values are absolute pixels stored per window under `web-avi-crop-hwnd:<hwnd>`
+/// or, for older configs, per process name under `web-avi-crop:<name>`.
 fn resolve_avi_crop(spec: &str) -> (usize, usize, usize, usize) {
     let rest = spec.strip_prefix("window:").unwrap_or("").trim();
-    let proc_name = match rest.split_once('|') {
-        Some((_, n)) => n.trim(),
-        None => "",
+    let (hwnd, proc_name) = match rest.split_once('|') {
+        Some((h, n)) => (h.trim(), n.trim()),
+        None => (rest, ""),
     };
-    if proc_name.is_empty() {
+    let mut raw = String::new();
+    if !hwnd.is_empty() {
+        raw = Config::get_option(&format!("web-avi-crop-hwnd:{}", hwnd));
+    }
+    if raw.trim().is_empty() && !proc_name.is_empty() {
+        raw = Config::get_option(&format!("web-avi-crop:{}", proc_name));
+    }
+    if raw.trim().is_empty() {
         return (0, 0, 0, 0);
     }
-    let raw = Config::get_option(&format!("web-avi-crop:{}", proc_name));
     let parts: Vec<&str> = raw.split(',').collect();
     if parts.len() != 4 {
         return (0, 0, 0, 0);
