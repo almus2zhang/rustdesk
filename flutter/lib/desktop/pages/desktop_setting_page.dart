@@ -3327,6 +3327,46 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                 }
               }
 
+              void adjustCrop(String side, int delta) {
+                if (srcW <= minVisible || srcH <= minVisible) return;
+                int l = cropL, t = cropT, r = cropR, b = cropB;
+                if (side == 'L') l += delta;
+                if (side == 'R') r += delta;
+                if (side == 'T') t += delta;
+                if (side == 'B') b += delta;
+                l = l.clamp(0, srcW - r - minVisible);
+                r = r.clamp(0, srcW - l - minVisible);
+                t = t.clamp(0, srcH - b - minVisible);
+                b = b.clamp(0, srcH - t - minVisible);
+                if (l != cropL || t != cropT || r != cropR || b != cropB) {
+                  setCropState(() {
+                    cropL = l;
+                    cropT = t;
+                    cropR = r;
+                    cropB = b;
+                  });
+                }
+              }
+
+              Widget cropStepButton(String label, String side, int delta) {
+                return SizedBox(
+                  width: 68,
+                  height: 34,
+                  child: TextButton(
+                    onPressed: () => adjustCrop(side, delta),
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      backgroundColor: const Color(0x22FFFFFF),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                    child: Text(label,
+                        style: const TextStyle(fontSize: 12, color: Colors.white)),
+                  ),
+                );
+              }
+
               Widget handle(String side) {
                 final isV = side == 'L' || side == 'R';
                 final double pos = side == 'L'
@@ -3428,6 +3468,22 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                             const SizedBox(height: 8),
                             Text('左 $cropL  上 $cropT  右 $cropR  下 $cropB'
                                 '    可见 ${srcW - cropL - cropR}x${srcH - cropT - cropB}'),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                cropStepButton('左+', 'L', 20),
+                                cropStepButton('左-', 'L', -20),
+                                cropStepButton('右+', 'R', 20),
+                                cropStepButton('右-', 'R', -20),
+                                cropStepButton('上+', 'T', 20),
+                                cropStepButton('上-', 'T', -20),
+                                cropStepButton('下+', 'B', 20),
+                                cropStepButton('下-', 'B', -20),
+                              ],
+                            ),
                           ],
                         ),
                 ),
