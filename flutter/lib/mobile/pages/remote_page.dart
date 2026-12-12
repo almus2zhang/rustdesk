@@ -127,6 +127,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // 所以轮询几乎不产生流量，新启动的程序也能自动出现在底部。
   Timer? _appListRefreshTimer;
   final RxBool _showBar = false.obs;
+  // 底部栏显示时默认隐藏悬浮控制栏/按钮；勾选「悬浮控制栏常驻」后强制保留。
+  final RxBool _forceShowFloatingBar =
+      (bind.mainGetLocalOption(key: 'force_show_floating_bar') == 'Y').obs;
   // 单程序模式底栏三点菜单，悬浮按钮也用它弹出同一份菜单。
   final GlobalKey<PopupMenuButtonState<String>> _dockMenuKey =
       GlobalKey<PopupMenuButtonState<String>>();
@@ -3033,16 +3036,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ),
             )
           : const SizedBox.shrink()));
-      // 单程序模式不再显示浮动快捷控制栏（会和底部程序栏抢位置），
-      // 控制栏里的按钮统一收进底部程序栏的三点菜单。
+      // 单程序模式或显示底部栏时默认隐藏悬浮控制栏/按钮（会和底部程序栏抢
+      // 位置），控制栏里的按钮统一收进底部程序栏的三点菜单。
+      // 勾选「悬浮控制栏常驻」后强制保留，点击悬浮按钮可展开/收回控制栏。
+      final bool hideFloatingBar =
+          (isSingleApp || showBottomDock) && !_forceShowFloatingBar.value;
       if (_showBar.value &&
-          !isSingleApp &&
+          !hideFloatingBar &&
           gFFI.ffiModel.pi.displays.isNotEmpty) {
         final fabPos = _getFabPosition(orientation, size, padding);
         paints
             .add(_buildFloatingControlBar(orientation, size, padding, fabPos));
       }
-      if (!_showBar.value && showActionButton) {
+      if (!_showBar.value && showActionButton && !hideFloatingBar) {
         final fabPos = _getFabPosition(orientation, size, padding);
         paints.add(Positioned(
           left: fabPos.dx,
@@ -3079,8 +3085,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   _closeSoftKeyboard();
                 } else if (_showGestureHelp) {
                   _showGestureHelp = false;
-                } else if (isSingleApp) {
-                  // 单程序模式没有浮动控制栏了，这个按钮直接弹出底栏三点菜单
+                } else if (isSingleApp && !_forceShowFloatingBar.value) {
+                  // 单程序模式默认没有浮动控制栏，这个按钮直接弹出底栏三点菜单
                   _dockMenuKey.currentState?.showButtonMenu();
                 } else {
                   _showBar.value = true;
@@ -4099,6 +4105,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   );
                 } else if (val == 'tune') {
                   _showSingleAppAdjustSheet(context);
+                } else if (val == 'force_floating_bar') {
+                  _forceShowFloatingBar.value = !_forceShowFloatingBar.value;
+                  bind.mainSetLocalOption(
+                    key: 'force_show_floating_bar',
+                    value: _forceShowFloatingBar.value ? 'Y' : 'N',
+                  );
+                  if (!_forceShowFloatingBar.value) _showBar.value = false;
+                  if (mounted) setState(() {});
                 } else if (val == 'display') {
                   setState(() => _showEdit = false);
                   showOptions(context, widget.id, gFFI.dialogManager);
@@ -4209,6 +4223,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             const TextStyle(color: Colors.white, fontSize: 13),
                       ),
                     ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'force_floating_bar',
+                  child: _dockMenuRow(
+                    _forceShowFloatingBar.value
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    localeName.startsWith('zh')
+                        ? (_forceShowFloatingBar.value
+                            ? '悬浮控制栏常驻: 开'
+                            : '悬浮控制栏常驻: 关')
+                        : (_forceShowFloatingBar.value
+                            ? 'Pin Floating Bar: On'
+                            : 'Pin Floating Bar: Off'),
+                    color: _forceShowFloatingBar.value
+                        ? Colors.greenAccent
+                        : Colors.cyanAccent,
                   ),
                 ),
                 if (gFFI.ffiModel.keyboard) ...[
