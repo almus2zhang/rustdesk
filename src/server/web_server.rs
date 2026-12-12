@@ -4433,7 +4433,7 @@ async fn handle_input_stream(
 fn dispatch_web_input(val: &serde_json::Value) {
     let typ = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let (dw, dh) = *DISPLAY_SIZE.lock().unwrap();
-    let (ox, oy, _, _) = *CROP_ORIGIN.lock().unwrap();
+    let (ox, oy, crop_l, crop_t) = *CROP_ORIGIN.lock().unwrap();
 
     match typ {
         "move_rel" => {
@@ -4452,8 +4452,8 @@ fn dispatch_web_input(val: &serde_json::Value) {
                 val.get("x").and_then(|v| v.as_f64()),
                 val.get("y").and_then(|v| v.as_f64()),
             ) {
-                let px = ox + (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
-                let py = oy + (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
+                let px = ox + crop_l + (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
+                let py = oy + crop_t + (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
                 if typ == "move" || typ == "down" {
                     let mut move_evt = MouseEvent::new();
                     move_evt.mask = MOUSE_TYPE_MOVE;
@@ -4484,8 +4484,8 @@ fn dispatch_web_input(val: &serde_json::Value) {
                 val.get("x").and_then(|v| v.as_f64()),
                 val.get("y").and_then(|v| v.as_f64()),
             ) {
-                let px = ox + (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
-                let py = oy + (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
+                let px = ox + crop_l + (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
+                let py = oy + crop_t + (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
                 let btn = match val.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
                     "right" => MOUSE_BUTTON_RIGHT,
                     "middle" => MOUSE_BUTTON_WHEEL,
