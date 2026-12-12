@@ -3040,7 +3040,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                   child: Container(
-                    color: Colors.white.withOpacity(0.28),
+                    // TEMP DIAGNOSTIC: opaque green to identify the grey layer.
+                    color: Colors.green,
                   ),
                 ),
               ),
