@@ -795,6 +795,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
   var _showEdit = false; // use soft keyboard
+  // Reactive soft-keyboard visibility so overlays (frost mask) react to it.
+  final RxBool _softKeyboardVisible = false.obs;
   bool _isStartMenuPushed = false;
   int? _preStartMenuDisplay;
   final Map<String, MemoryImage> _appIconMemoryCache = {};
@@ -1185,6 +1187,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       );
 
   void onSoftKeyboardChanged(bool visible) {
+    _softKeyboardVisible.value = visible;
     if (!visible) {
       final wasStartMenu = _isStartMenuPushed;
       _isStartMenuPushed = false;
@@ -1402,6 +1405,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _closeSoftKeyboard() {
     _showEdit = false;
+    _softKeyboardVisible.value = false;
     gFFI.invokeMethod("enable_soft_keyboard", false);
     _mobileFocusNode.unfocus();
     if (isAndroid) {
@@ -1469,7 +1473,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _timer = Timer(kMobileDelaySoftKeyboard, () {
       // show now, and sleep a while to requestFocus to
       // make sure edit ready, so that keyboard won't show/hide/show/hide happen
-      setState(() => _showEdit = true);
+      setState(() {
+        _showEdit = true;
+        _softKeyboardVisible.value = true;
+      });
       _timer?.cancel();
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
         SystemChrome.setEnabledSystemUIMode(
@@ -3019,7 +3026,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // Keep the dock clickable while the mask is on, so the three-dot menu
       // can still exit single app mode. The mask covers only the canvas area.
       final maskBottom = showBottomDock ? gFFI.canvasModel.singleAppDockHeight : 0.0;
-      paints.add(Obx(() => _frostMaskActive.value && !keyboardIsVisible
+      paints.add(Obx(() => _frostMaskActive.value &&
+              !_softKeyboardVisible.value &&
+              !_showEdit
           ? Positioned(
               left: 0,
               right: 0,
@@ -4316,10 +4325,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ),
                   ),
                 ],
-                // In temp full screen the "Single App View" item above already
-                // returns to the app view; offering "Exit Single App" here is
-                // misleading because the user is no longer in that view.
-                if (!gFFI.canvasModel.isSingleAppTempFullScreen) ...[
+                // Only offer "Exit Single App" while actually in single-app
+                // mode. In the ordinary full-desktop view (non single-app)
+                // there is nothing to exit from, and in temp full screen the
+                // "Single App View" item above already returns to the app view.
+                if ((gFFI.canvasModel.isSingleAppMode || widget.isMobileMode) &&
+                    !gFFI.canvasModel.isSingleAppTempFullScreen) ...[
                   const PopupMenuDivider(height: 1),
                   PopupMenuItem(
                     value: 'exit',
