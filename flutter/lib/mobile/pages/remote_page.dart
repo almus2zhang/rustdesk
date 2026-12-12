@@ -2888,22 +2888,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             top: posY,
             width: 1.0,
             height: 1.0,
-            child: TextFormField(
-              textInputAction: TextInputAction.newline,
-              autocorrect: true,
-              enableSuggestions: true,
-              autofocus: true,
-              focusNode: _mobileFocusNode,
-              maxLines: null,
-              controller: _textController,
-              keyboardType: TextInputType.multiline,
-              showCursor: false,
-              enableInteractiveSelection: false,
-              cursorColor: Colors.transparent,
-              style: const TextStyle(color: Colors.transparent, fontSize: 1),
-              decoration: const InputDecoration.collapsed(hintText: ''),
-              onChanged: handleSoftKeyboardInput,
-            ).workaroundFreezeLinuxMint(),
+            // TEMP DIAGNOSTIC: Offstage keeps the focus/keyboard working but
+            // removes the field from compositing, to test for a GPU layer leak.
+            child: Offstage(
+              child: TextFormField(
+                textInputAction: TextInputAction.newline,
+                autocorrect: true,
+                enableSuggestions: true,
+                autofocus: true,
+                focusNode: _mobileFocusNode,
+                maxLines: null,
+                controller: _textController,
+                keyboardType: TextInputType.multiline,
+                showCursor: false,
+                enableInteractiveSelection: false,
+                cursorColor: Colors.transparent,
+                style: const TextStyle(color: Colors.transparent, fontSize: 1),
+                decoration: const InputDecoration.collapsed(hintText: ''),
+                onChanged: handleSoftKeyboardInput,
+              ).workaroundFreezeLinuxMint(),
+            ),
           );
         }(),
       ];
@@ -3040,8 +3044,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                   child: Container(
-                    // TEMP DIAGNOSTIC: opaque green to identify the grey layer.
-                    color: Colors.green,
+                    color: Colors.white.withOpacity(0.28),
                   ),
                 ),
               ),
