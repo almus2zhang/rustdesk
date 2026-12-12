@@ -3659,6 +3659,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         });
       }
       final currentHwnd = gFFI.canvasModel.currentSelectedHwnd;
+      final isSingleAppViewMode =
+          gFFI.canvasModel.isSingleAppMode || widget.isMobileMode;
+      final inSingleAppView =
+          isSingleAppViewMode && !gFFI.canvasModel.isSingleAppTempFullScreen;
 
       return Container(
         height: gFFI.canvasModel.singleAppDockHeight,
@@ -4112,6 +4116,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     );
                   }
                   if (mounted) setState(() {});
+                } else if (val == 'enter_single_app') {
+                  RemotePage.appPickerSearch.value = '';
+                  RemotePage.showFullScreenAppPicker.value = true;
+                  bind.sessionPeerOption(
+                    sessionId: gFFI.sessionId,
+                    name: 'get_window_list',
+                    value: '',
+                  );
+                } else if (val == 'toggle_bottom_dock') {
+                  gFFI.ffiModel.toggleBottomAppDock();
+                  BotToast.showText(
+                    text: localeName.startsWith('zh')
+                        ? '已关闭程序列表栏'
+                        : 'Bottom app dock closed',
+                  );
                 } else if (val == 'refresh') {
                   bind.sessionPeerOption(
                     sessionId: gFFI.sessionId,
@@ -4208,6 +4227,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   ),
                 ),
                 const PopupMenuDivider(height: 1),
+                if (!isSingleAppViewMode)
+                  PopupMenuItem(
+                    value: 'enter_single_app',
+                    child: _dockMenuRow(
+                      Icons.apps,
+                      localeName.startsWith('zh') ? '进入单程序' : 'Enter Single App',
+                      color: Colors.greenAccent,
+                    ),
+                  ),
                 PopupMenuItem(
                   value: 'refresh',
                   child: Row(
@@ -4331,13 +4359,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ),
                   ),
                 ],
-                // Only offer "Exit Single App" while actually in single-app
-                // mode. In the ordinary full-desktop view (non single-app)
-                // there is nothing to exit from, and in temp full screen the
-                // "Single App View" item above already returns to the app view.
-                if ((gFFI.canvasModel.isSingleAppMode || widget.isMobileMode) &&
-                    !gFFI.canvasModel.isSingleAppTempFullScreen) ...[
-                  const PopupMenuDivider(height: 1),
+                const PopupMenuDivider(height: 1),
+                if (inSingleAppView)
                   PopupMenuItem(
                     value: 'exit',
                     child: Row(
@@ -4354,8 +4377,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
+                  )
+                else if (gFFI.ffiModel.showBottomAppDock.value)
+                  PopupMenuItem(
+                    value: 'toggle_bottom_dock',
+                    child: _dockMenuRow(
+                      Icons.dashboard_customize_rounded,
+                      localeName.startsWith('zh')
+                          ? '关闭程序列表栏'
+                          : 'Close App Dock',
+                      color: Colors.redAccent,
+                    ),
                   ),
-                ],
               ],
             ),
           ],
