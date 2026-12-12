@@ -3553,7 +3553,7 @@ fn resolve_avi_crop(spec: &str) -> (usize, usize, usize, usize) {
     let mut vals = [0usize; 4];
     for (i, p) in parts.iter().enumerate() {
         match p.trim().parse::<i64>() {
-            Ok(v) if v > 0 => vals[i] = v as usize,
+            Ok(v) if v >= 0 => vals[i] = v as usize,
             _ => return (0, 0, 0, 0),
         }
     }
