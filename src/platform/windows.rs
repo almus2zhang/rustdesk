@@ -5517,6 +5517,13 @@ unsafe extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> B
     TRUE
 }
 
+pub fn is_app_window_foreground(hwnd: usize) -> bool {
+    unsafe {
+        let hwnd = hwnd as HWND;
+        IsWindow(hwnd) != 0 && GetForegroundWindow() == hwnd
+    }
+}
+
 pub fn focus_app_window(hwnd: usize) {
     unsafe {
         let hwnd = hwnd as HWND;

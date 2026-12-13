@@ -4459,6 +4459,30 @@ fn web_input_point(
     ))
 }
 
+fn web_click_allowed() -> bool {
+    let spec = Config::get_option("web-avi-target");
+    let spec = spec.trim();
+    if !spec.starts_with("window:") {
+        return true;
+    }
+    let rest = spec.strip_prefix("window:").unwrap_or("").trim();
+    let mut hwnd = rest
+        .split('|')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(0);
+    if hwnd == 0 {
+        let mut cached_hwnd = 0;
+        hwnd = resolve_avi_window_hwnd(spec, &mut cached_hwnd);
+    }
+    if hwnd == 0 {
+        return false;
+    }
+    crate::platform::is_app_window_foreground(hwnd)
+}
+
 fn dispatch_web_input(val: &serde_json::Value) {
     let typ = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let (dw, dh) = *DISPLAY_SIZE.lock().unwrap();
@@ -4479,6 +4503,9 @@ fn dispatch_web_input(val: &serde_json::Value) {
         }
         "move" | "down" | "up" => {
             if let Some((px, py)) = point {
+                if typ == "down" && !web_click_allowed() {
+                    return;
+                }
                 if typ == "move" || typ == "down" {
                     let mut move_evt = MouseEvent::new();
                     move_evt.mask = MOUSE_TYPE_MOVE;
@@ -4506,6 +4533,9 @@ fn dispatch_web_input(val: &serde_json::Value) {
         "click" => {
             // Local-cursor mode: move to the clicked position, then click once.
             if let Some((px, py)) = point {
+                if !web_click_allowed() {
+                    return;
+                }
                 let btn = match val.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
                     "right" => MOUSE_BUTTON_RIGHT,
                     "middle" => MOUSE_BUTTON_WHEEL,
