@@ -4430,10 +4430,40 @@ async fn handle_input_stream(
     Ok(())
 }
 
+fn web_input_point(
+    val: &serde_json::Value,
+    dw: i32,
+    dh: i32,
+    ox: i32,
+    oy: i32,
+    crop_l: i32,
+    crop_t: i32,
+) -> Option<(i32, i32)> {
+    if dw <= 0 || dh <= 0 {
+        return None;
+    }
+    let nx = val.get("x")?.as_f64()?;
+    let ny = val.get("y")?.as_f64()?;
+    if !nx.is_finite() || !ny.is_finite() {
+        return None;
+    }
+    let left = ox as i64 + crop_l as i64;
+    let top = oy as i64 + crop_t as i64;
+    let right = left + dw as i64 - 1;
+    let bottom = top + dh as i64 - 1;
+    let px = left + (nx.clamp(0.0, 1.0) * dw as f64).round() as i64;
+    let py = top + (ny.clamp(0.0, 1.0) * dh as f64).round() as i64;
+    Some((
+        px.clamp(left, right) as i32,
+        py.clamp(top, bottom) as i32,
+    ))
+}
+
 fn dispatch_web_input(val: &serde_json::Value) {
     let typ = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let (dw, dh) = *DISPLAY_SIZE.lock().unwrap();
     let (ox, oy, crop_l, crop_t) = *CROP_ORIGIN.lock().unwrap();
+    let point = web_input_point(val, dw, dh, ox, oy, crop_l, crop_t);
 
     match typ {
         "move_rel" => {
@@ -4448,12 +4478,7 @@ fn dispatch_web_input(val: &serde_json::Value) {
             }
         }
         "move" | "down" | "up" => {
-            if let (Some(nx), Some(ny)) = (
-                val.get("x").and_then(|v| v.as_f64()),
-                val.get("y").and_then(|v| v.as_f64()),
-            ) {
-                let px = ox + crop_l + (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
-                let py = oy + crop_t + (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
+            if let Some((px, py)) = point {
                 if typ == "move" || typ == "down" {
                     let mut move_evt = MouseEvent::new();
                     move_evt.mask = MOUSE_TYPE_MOVE;
@@ -4461,31 +4486,26 @@ fn dispatch_web_input(val: &serde_json::Value) {
                     move_evt.y = py;
                     handle_mouse(&move_evt, 0, "web".to_owned(), 0, true, false);
                 }
-            }
-            if typ == "down" || typ == "up" {
-                let btn = match val.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
-                    "right" => MOUSE_BUTTON_RIGHT,
-                    "middle" => MOUSE_BUTTON_WHEEL,
-                    _ => MOUSE_BUTTON_LEFT,
-                };
-                let mask = if typ == "down" {
-                    (btn << 3) | MOUSE_TYPE_DOWN
-                } else {
-                    (btn << 3) | MOUSE_TYPE_UP
-                };
-                let mut evt = MouseEvent::new();
-                evt.mask = mask;
-                handle_mouse(&evt, 0, "web".to_owned(), 0, true, false);
+                if typ == "down" || typ == "up" {
+                    let btn = match val.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
+                        "right" => MOUSE_BUTTON_RIGHT,
+                        "middle" => MOUSE_BUTTON_WHEEL,
+                        _ => MOUSE_BUTTON_LEFT,
+                    };
+                    let mask = if typ == "down" {
+                        (btn << 3) | MOUSE_TYPE_DOWN
+                    } else {
+                        (btn << 3) | MOUSE_TYPE_UP
+                    };
+                    let mut evt = MouseEvent::new();
+                    evt.mask = mask;
+                    handle_mouse(&evt, 0, "web".to_owned(), 0, true, false);
+                }
             }
         }
         "click" => {
             // Local-cursor mode: move to the clicked position, then click once.
-            if let (Some(nx), Some(ny)) = (
-                val.get("x").and_then(|v| v.as_f64()),
-                val.get("y").and_then(|v| v.as_f64()),
-            ) {
-                let px = ox + crop_l + (nx.clamp(0.0, 1.0) * dw as f64).round() as i32;
-                let py = oy + crop_t + (ny.clamp(0.0, 1.0) * dh as f64).round() as i32;
+            if let Some((px, py)) = point {
                 let btn = match val.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
                     "right" => MOUSE_BUTTON_RIGHT,
                     "middle" => MOUSE_BUTTON_WHEEL,
