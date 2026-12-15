@@ -224,8 +224,8 @@ class FfiModel with ChangeNotifier {
   final RxDouble anchorZoneWidth = 100.0.obs;
   final RxBool isAdjustingAnchorZone = false.obs;
   final RxBool rightQuickDotEnabled = true.obs;
-  final RxDouble rightQuickDotX = (-1.0).obs;
-  final RxDouble rightQuickDotY = (-1.0).obs;
+  final RxDouble rightQuickDotRight = (-1.0).obs;
+  final RxDouble rightQuickDotBottom = (-1.0).obs;
   final RxDouble anchorScrollSpeed = 0.7.obs;
   final RxBool showBottomAppDock = false.obs;
   final RxList<String> dockAppOrder = <String>[].obs;
@@ -254,10 +254,12 @@ class FfiModel with ChangeNotifier {
 
     final qd = bind.mainGetLocalOption(key: 'right_quick_dot_enabled');
     rightQuickDotEnabled.value = qd.isEmpty ? true : qd != 'N';
-    final qdx = bind.mainGetLocalOption(key: 'right_quick_dot_x');
-    rightQuickDotX.value = qdx.isNotEmpty ? (double.tryParse(qdx) ?? -1.0) : -1.0;
-    final qdy = bind.mainGetLocalOption(key: 'right_quick_dot_y');
-    rightQuickDotY.value = qdy.isNotEmpty ? (double.tryParse(qdy) ?? -1.0) : -1.0;
+    final qdr = bind.mainGetLocalOption(key: 'right_quick_dot_right');
+    rightQuickDotRight.value =
+        qdr.isNotEmpty ? (double.tryParse(qdr) ?? -1.0) : -1.0;
+    final qdb = bind.mainGetLocalOption(key: 'right_quick_dot_bottom');
+    rightQuickDotBottom.value =
+        qdb.isNotEmpty ? (double.tryParse(qdb) ?? -1.0) : -1.0;
 
     final sp = bind.mainGetLocalOption(key: 'anchor_scroll_speed');
     anchorScrollSpeed.value = sp.isNotEmpty
@@ -307,20 +309,20 @@ class FfiModel with ChangeNotifier {
     notifyListeners();
   }
 
-  void saveRightQuickDotPos(double x, double y) {
-    rightQuickDotX.value = x;
-    rightQuickDotY.value = y;
+  void saveRightQuickDotPos(double rightOffset, double bottomOffset) {
+    rightQuickDotRight.value = rightOffset;
+    rightQuickDotBottom.value = bottomOffset;
     bind.mainSetLocalOption(
-        key: 'right_quick_dot_x', value: x.toStringAsFixed(1));
+        key: 'right_quick_dot_right', value: rightOffset.toStringAsFixed(1));
     bind.mainSetLocalOption(
-        key: 'right_quick_dot_y', value: y.toStringAsFixed(1));
+        key: 'right_quick_dot_bottom', value: bottomOffset.toStringAsFixed(1));
   }
 
   void resetRightQuickDotPos() {
-    rightQuickDotX.value = -1.0;
-    rightQuickDotY.value = -1.0;
-    bind.mainSetLocalOption(key: 'right_quick_dot_x', value: '-1.0');
-    bind.mainSetLocalOption(key: 'right_quick_dot_y', value: '-1.0');
+    rightQuickDotRight.value = -1.0;
+    rightQuickDotBottom.value = -1.0;
+    bind.mainSetLocalOption(key: 'right_quick_dot_right', value: '-1.0');
+    bind.mainSetLocalOption(key: 'right_quick_dot_bottom', value: '-1.0');
     notifyListeners();
   }
 

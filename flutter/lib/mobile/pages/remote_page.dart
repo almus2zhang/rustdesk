@@ -5664,11 +5664,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       final double maxY = max(40.0, size.height - dotSize - 40.0);
       final double defaultX = max(8.0, size.width - dotSize - 14.0);
       final double defaultY = ((size.height - dotSize) / 2.0).clamp(40.0, maxY);
-      final double curX = gFFI.ffiModel.rightQuickDotX.value >= 0
-          ? gFFI.ffiModel.rightQuickDotX.value.clamp(8.0, maxX)
+      final double savedRight = gFFI.ffiModel.rightQuickDotRight.value;
+      final double savedBottom = gFFI.ffiModel.rightQuickDotBottom.value;
+      final double curX = savedRight >= 0
+          ? (size.width - dotSize - savedRight).clamp(8.0, maxX)
           : defaultX;
-      final double curY = gFFI.ffiModel.rightQuickDotY.value >= 0
-          ? gFFI.ffiModel.rightQuickDotY.value.clamp(40.0, maxY)
+      final double curY = savedBottom >= 0
+          ? (size.height - dotSize - savedBottom).clamp(40.0, maxY)
           : defaultY;
 
       final action = _quickDotSwipeAction.value;
@@ -5787,8 +5789,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           (_quickDotInitPos.dx + delta.dx).clamp(8.0, maxX);
                       final nextY =
                           (_quickDotInitPos.dy + delta.dy).clamp(40.0, maxY);
-                      gFFI.ffiModel.rightQuickDotX.value = nextX;
-                      gFFI.ffiModel.rightQuickDotY.value = nextY;
+                      gFFI.ffiModel.rightQuickDotRight.value =
+                          max(0.0, size.width - dotSize - nextX);
+                      gFFI.ffiModel.rightQuickDotBottom.value =
+                          max(0.0, size.height - dotSize - nextY);
                       return;
                     }
                     if (delta.distance >= 20.0) {
@@ -5815,12 +5819,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     if (_quickDotDragging) {
                       _quickDotDragging = false;
                       gFFI.ffiModel.saveRightQuickDotPos(
-                        gFFI.ffiModel.rightQuickDotX.value >= 0
-                            ? gFFI.ffiModel.rightQuickDotX.value
-                            : curX,
-                        gFFI.ffiModel.rightQuickDotY.value >= 0
-                            ? gFFI.ffiModel.rightQuickDotY.value
-                            : curY,
+                        gFFI.ffiModel.rightQuickDotRight.value >= 0
+                            ? gFFI.ffiModel.rightQuickDotRight.value
+                            : max(0.0, size.width - dotSize - curX),
+                        gFFI.ffiModel.rightQuickDotBottom.value >= 0
+                            ? gFFI.ffiModel.rightQuickDotBottom.value
+                            : max(0.0, size.height - dotSize - curY),
                       );
                       setState(() {});
                       if (_anchorPointerId == null) {
