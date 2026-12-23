@@ -87,7 +87,7 @@ impl EncoderApi for VpxEncoder {
                 c.rc_min_quantizer = q_min;
                 c.rc_max_quantizer = q_max;
                 c.rc_target_bitrate =
-                    Self::bitrate(config.width as _, config.height as _, config.quality);
+                    Self::bitrate(config.width as _, config.height as _, config.quality, i444);
                 // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp9/common/vp9_enums.h#29
                 // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp8/vp8_cx_iface.c#282
                 c.g_profile = if i444 && config.codec == VpxVideoCodecId::VP9 {
@@ -152,6 +152,19 @@ impl EncoderApi for VpxEncoder {
                         VP9E_SET_TILE_COLUMNS as _,
                         4 as c_int
                     ));
+
+                    if i444 {
+                        call_vpx!(vpx_codec_control_(
+                            &mut ctx,
+                            VP9E_SET_COLOR_SPACE as _,
+                            vpx_color_space::VPX_CS_BT_601 as c_int
+                        ));
+                        call_vpx!(vpx_codec_control_(
+                            &mut ctx,
+                            VP9E_SET_COLOR_RANGE as _,
+                            vpx_color_range::VPX_CR_FULL_RANGE as c_int
+                        ));
+                    }
                 } else if config.codec == VpxVideoCodecId::VP8 {
                     // https://github.com/webmproject/libvpx/blob/972149cafeb71d6f08df89e91a0130d6a38c4b15/vpx/vp8cx.h#L172
                     // https://groups.google.com/a/webmproject.org/g/webm-discuss/c/DJhSrmfQ61M
@@ -205,7 +218,8 @@ impl EncoderApi for VpxEncoder {
         let (q_min, q_max) = Self::calc_q_values(ratio);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
-        c.rc_target_bitrate = Self::bitrate(self.width as _, self.height as _, ratio);
+        c.rc_target_bitrate =
+            Self::bitrate(self.width as _, self.height as _, ratio, self.i444);
         call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, &c));
         Ok(())
     }
@@ -251,6 +265,10 @@ impl VpxEncoder {
             stride_align as _,
             data.as_ptr() as _,
         ));
+        if self.i444 {
+            image.cs = vpx_color_space::VPX_CS_BT_601;
+            image.range = vpx_color_range::VPX_CR_FULL_RANGE;
+        }
 
         call_vpx!(vpx_codec_encode(
             &mut self.ctx,
@@ -311,9 +329,10 @@ impl VpxEncoder {
         }
     }
 
-    fn bitrate(width: u32, height: u32, ratio: f32) -> u32 {
+    fn bitrate(width: u32, height: u32, ratio: f32, i444: bool) -> u32 {
         let bitrate = base_bitrate(width, height) as f32;
-        (bitrate * ratio) as u32
+        let chroma_factor = if i444 { 1.5 } else { 1.0 };
+        (bitrate * ratio * chroma_factor) as u32
     }
 
     #[inline]
@@ -583,6 +602,10 @@ impl GoogleImage for Image {
             vpx_img_fmt::VPX_IMG_FMT_I444 => Chroma::I444,
             _ => Chroma::I420,
         }
+    }
+
+    fn is_full_range(&self) -> bool {
+        self.inner().range == vpx_color_range::VPX_CR_FULL_RANGE
     }
 }
 

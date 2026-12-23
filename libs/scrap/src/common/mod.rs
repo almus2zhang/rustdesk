@@ -446,6 +446,9 @@ pub trait GoogleImage {
     fn stride(&self) -> Vec<i32>;
     fn planes(&self) -> Vec<*mut u8>;
     fn chroma(&self) -> Chroma;
+    fn is_full_range(&self) -> bool {
+        false
+    }
     fn get_bytes_per_row(w: usize, fmt: ImageFormat, align: usize) -> usize {
         let bytes_per_pixel = match fmt {
             ImageFormat::Raw => 3,
@@ -508,32 +511,62 @@ pub trait GoogleImage {
                     );
                 }
                 (Chroma::I444, ImageFormat::ARGB) => {
-                    super::I444ToARGB(
-                        planes[0],
-                        stride[0],
-                        planes[1],
-                        stride[1],
-                        planes[2],
-                        stride[2],
-                        rgb.raw.as_mut_ptr(),
-                        bytes_per_row as _,
-                        self.width() as _,
-                        self.height() as _,
-                    );
+                    if self.is_full_range() {
+                        super::J444ToARGB(
+                            planes[0],
+                            stride[0],
+                            planes[1],
+                            stride[1],
+                            planes[2],
+                            stride[2],
+                            rgb.raw.as_mut_ptr(),
+                            bytes_per_row as _,
+                            self.width() as _,
+                            self.height() as _,
+                        );
+                    } else {
+                        super::I444ToARGB(
+                            planes[0],
+                            stride[0],
+                            planes[1],
+                            stride[1],
+                            planes[2],
+                            stride[2],
+                            rgb.raw.as_mut_ptr(),
+                            bytes_per_row as _,
+                            self.width() as _,
+                            self.height() as _,
+                        );
+                    }
                 }
                 (Chroma::I444, ImageFormat::ABGR) => {
-                    super::I444ToABGR(
-                        planes[0],
-                        stride[0],
-                        planes[1],
-                        stride[1],
-                        planes[2],
-                        stride[2],
-                        rgb.raw.as_mut_ptr(),
-                        bytes_per_row as _,
-                        self.width() as _,
-                        self.height() as _,
-                    );
+                    if self.is_full_range() {
+                        super::J444ToABGR(
+                            planes[0],
+                            stride[0],
+                            planes[1],
+                            stride[1],
+                            planes[2],
+                            stride[2],
+                            rgb.raw.as_mut_ptr(),
+                            bytes_per_row as _,
+                            self.width() as _,
+                            self.height() as _,
+                        );
+                    } else {
+                        super::I444ToABGR(
+                            planes[0],
+                            stride[0],
+                            planes[1],
+                            stride[1],
+                            planes[2],
+                            stride[2],
+                            rgb.raw.as_mut_ptr(),
+                            bytes_per_row as _,
+                            self.width() as _,
+                            self.height() as _,
+                        );
+                    }
                 }
                 // (Chroma::I444, ImageFormat::Raw), new version libyuv have I444ToRAW
                 _ => log::error!("unsupported pixfmt: {:?}", self.chroma()),

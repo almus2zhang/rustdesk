@@ -178,7 +178,9 @@ pub fn convert_to_yuv(
                 _ => bail!(unsupported),
             };
 
-            call_yuv!(ARGBToI444(
+            // Use full-range JPEG BT.601 (J444: 0..255) for I444 to avoid limited-range
+            // black-level lifting (16..235) and grey washout on text/UI.
+            call_yuv!(ARGBToJ444(
                 input,
                 input_stride as _,
                 dst_y,

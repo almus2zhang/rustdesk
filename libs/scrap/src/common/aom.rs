@@ -113,7 +113,8 @@ mod webrtc {
         let (q_min, q_max) = AomEncoder::calc_q_values(cfg.quality);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
-        c.rc_target_bitrate = AomEncoder::bitrate(cfg.width as _, cfg.height as _, cfg.quality);
+        c.rc_target_bitrate =
+            AomEncoder::bitrate(cfg.width as _, cfg.height as _, cfg.quality, i444);
         c.rc_undershoot_pct = 50;
         c.rc_overshoot_pct = 50;
         c.rc_buf_initial_sz = 600;
@@ -220,6 +221,13 @@ impl EncoderApi for AomEncoder {
                     AOM_ENCODER_ABI_VERSION as _
                 ));
                 webrtc::set_controls(&mut ctx, &c)?;
+                if i444 {
+                    call_aom_allow_err!(aom_codec_control(
+                        &mut ctx,
+                        aome_enc_control_id::AV1E_SET_COLOR_RANGE as i32,
+                        aom_color_range::AOM_CR_FULL_RANGE as std::os::raw::c_int,
+                    ));
+                }
                 Ok(Self {
                     ctx,
                     width: config.width as _,
@@ -261,7 +269,8 @@ impl EncoderApi for AomEncoder {
         let (q_min, q_max) = Self::calc_q_values(ratio);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
-        c.rc_target_bitrate = Self::bitrate(self.width as _, self.height as _, ratio);
+        c.rc_target_bitrate =
+            Self::bitrate(self.width as _, self.height as _, ratio, self.i444);
         call_aom!(aom_codec_enc_config_set(&mut self.ctx, &c));
         Ok(())
     }
@@ -307,6 +316,9 @@ impl AomEncoder {
             stride_align as _,
             data.as_ptr() as _,
         ));
+        if self.i444 {
+            image.range = aom_color_range::AOM_CR_FULL_RANGE;
+        }
         let pts = webrtc::kTimeBaseDen / 1000 * ms;
         let duration = webrtc::kTimeBaseDen / 1000;
         call_aom!(aom_codec_encode(
@@ -344,9 +356,10 @@ impl AomEncoder {
         }
     }
 
-    fn bitrate(width: u32, height: u32, ratio: f32) -> u32 {
+    fn bitrate(width: u32, height: u32, ratio: f32, i444: bool) -> u32 {
         let bitrate = base_bitrate(width, height) as f32;
-        (bitrate * ratio) as u32
+        let chroma_factor = if i444 { 1.5 } else { 1.0 };
+        (bitrate * ratio * chroma_factor) as u32
     }
 
     #[inline]
@@ -567,6 +580,10 @@ impl GoogleImage for Image {
             aom_img_fmt::AOM_IMG_FMT_I444 => Chroma::I444,
             _ => Chroma::I420,
         }
+    }
+
+    fn is_full_range(&self) -> bool {
+        self.inner().range == aom_color_range::AOM_CR_FULL_RANGE
     }
 }
 
