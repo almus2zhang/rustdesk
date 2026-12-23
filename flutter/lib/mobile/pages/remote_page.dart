@@ -109,7 +109,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.ffiModel.pi.currentDisplay = 0;
     gFFI.ffiModel.pi.platform = kPeerPlatformWindows;
     gFFI.ffiModel.pi.isSet.value = true;
+    gFFI.ffiModel.waitForFirstImage.value = false;
     gFFI.ffiModel.permissions['keyboard'] = true;
+    gFFI.canvasModel.isSingleAppMode = false;
     gFFI.ffiModel.updateCurDisplay(gFFI.sessionId, updateCursorPos: true);
   }
 
@@ -186,8 +188,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _rdpResizeTimer = Timer(const Duration(milliseconds: 350), () {
         if (!mounted || !RdpManager.instance.isActive.value) return;
         final phys = View.of(context).physicalSize;
-        final w = phys.width.round().clamp(640, 4096);
-        final h = phys.height.round().clamp(480, 4096);
+        final rawW = phys.width.round().clamp(640, 4096);
+        final rawH = phys.height.round().clamp(480, 4096);
+        final profile = widget.rdpProfile;
+        final (w, h) = profile != null
+            ? profile.resolveTargetSize(rawW, rawH)
+            : (rawW, rawH.clamp(480, 2560));
         if ((w - RdpManager.instance.desktopWidth.value).abs() > 8 ||
             (h - RdpManager.instance.desktopHeight.value).abs() > 8) {
           RdpManager.instance.updateResolution(w, h);
@@ -1674,7 +1680,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           bottomNavigationBar: Obx(() => Stack(
                 alignment: Alignment.bottomCenter,
                 children: [
-                  gFFI.ffiModel.pi.isSet.isTrue &&
+                  !isRdp &&
+                          gFFI.ffiModel.pi.isSet.isTrue &&
                           gFFI.ffiModel.waitForFirstImage.isTrue
                       ? emptyOverlay(MyTheme.canvasColor)
                       : () {
