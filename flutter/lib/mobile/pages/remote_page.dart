@@ -2553,18 +2553,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       child: ImagePaint(ffiModel: gFFI.ffiModel),
                     ),
                     if (isRdp)
-                      Obx(() {
-                        final rdp = RdpManager.instance;
-                        final st = rdp.connectionState.value;
-                        if (st == RdpManager.stateConnected) {
-                          return const SizedBox.shrink();
-                        }
-                        final isErr = st == RdpManager.stateError;
-                        final msg = rdp.statusMessage.value.isNotEmpty
-                            ? rdp.statusMessage.value
-                            : (isErr ? 'RDP 连接失败' : '正在连接 RDP...');
-                        return Positioned.fill(
-                          child: Container(
+                      Positioned.fill(
+                        child: Obx(() {
+                          final rdp = RdpManager.instance;
+                          final st = rdp.connectionState.value;
+                          if (st == RdpManager.stateConnected) {
+                            return const IgnorePointer(
+                              child: SizedBox.shrink(),
+                            );
+                          }
+                          final isErr = st == RdpManager.stateError;
+                          final msg = rdp.statusMessage.value.isNotEmpty
+                              ? rdp.statusMessage.value
+                              : (isErr ? 'RDP 连接失败' : '正在连接 RDP...');
+                          return Container(
                             color: Colors.black87,
                             alignment: Alignment.center,
                             padding: const EdgeInsets.all(24),
@@ -2612,9 +2614,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                 ),
                               ],
                             ),
-                          ),
-                        );
-                      }),
+                          );
+                        }),
+                      ),
                     if (showCursorPaint) CursorPaint(widget.id),
                     if (gFFI.ffiModel.touchMode)
                       FloatingMouse(
@@ -7164,27 +7166,22 @@ class ImagePaint extends StatelessWidget {
       if (rdp.isActive.value && texId != null) {
         final w = rdp.desktopWidth.value.toDouble();
         final h = rdp.desktopHeight.value.toDouble();
-        return OverflowBox(
-          alignment: Alignment.topLeft,
-          minWidth: 0,
-          minHeight: 0,
-          maxWidth: double.infinity,
-          maxHeight: double.infinity,
-          child: Transform.translate(
-            offset: Offset(c.x, c.y + adjust),
-            child: Transform.scale(
-              scale: s,
-              alignment: Alignment.topLeft,
-              child: SizedBox(
-                width: w,
-                height: h,
-                child: Texture(
-                  textureId: texId,
-                  filterQuality: FilterQuality.low,
-                ),
+        final drawW = (w * s).clamp(1.0, 16384.0);
+        final drawH = (h * s).clamp(1.0, 16384.0);
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              left: c.x,
+              top: c.y + adjust,
+              width: drawW,
+              height: drawH,
+              child: Texture(
+                textureId: texId,
+                filterQuality: FilterQuality.low,
               ),
             ),
-          ),
+          ],
         );
       }
       return CustomPaint(
