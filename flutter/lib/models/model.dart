@@ -4375,7 +4375,9 @@ class CursorModel with ChangeNotifier {
     for (int y = 0; y < img.height; y++) {
       for (int x = 0; x < img.width; x++) {
         final p = img.getPixel(x, y);
-        if (p.a > 30) {
+        // Count both opaque pixels and FreeRDP inverted-XOR monochrome pixels (a==0, rgb>30)
+        final visible = p.a > 30 || (p.a == 0 && (p.r > 30 || p.g > 30 || p.b > 30));
+        if (visible) {
           nonTrans++;
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
@@ -4389,13 +4391,13 @@ class CursorModel with ChangeNotifier {
     final activeH = maxY - minY + 1;
     final midX = (minX + maxX) / 2.0;
     final midY = (minY + maxY) / 2.0;
-    final maxHotDx = max(6.0, activeW * 0.4);
-    final maxHotDy = max(8.0, activeH * 0.35);
+    final maxHotDx = max(6.0, activeW * 0.45);
+    final maxHotDy = max(8.0, activeH * 0.4);
     if ((data.hotxOrigin - midX).abs() > maxHotDx ||
         (data.hotyOrigin - midY).abs() > maxHotDy) {
       return false;
     }
-    return activeH >= 10 && activeW <= 36 && (activeH / activeW) >= 1.2;
+    return activeH >= 10 && activeW <= 48 && (activeH / activeW) >= 1.15;
   }
 
   // Only for mobile, touch mode
@@ -4865,6 +4867,9 @@ class CursorModel with ChangeNotifier {
     _updateCurData();
   }
 
+  bool _rdpCursorHidden = false;
+  bool get isRdpCursorHidden => _rdpCursorHidden;
+
   Future<void> updateRdpCursor(
     int mode,
     int w,
@@ -4873,20 +4878,27 @@ class CursorModel with ChangeNotifier {
     int hotY,
     Uint8List? rgba,
   ) async {
+    if (mode == 2) {
+      // Windows hides pointer while typing — hide cursor without flashing to green dot or clearing text state
+      if (!_rdpCursorHidden) {
+        _rdpCursorHidden = true;
+        notifyListeners();
+      }
+      return;
+    }
     if (mode != 0 ||
         w <= 0 ||
         h <= 0 ||
         rgba == null ||
         rgba.length < w * h * 4) {
+      _rdpCursorHidden = false;
       if (_isTextCursor.value) {
         _isTextCursor.value = false;
       }
-      if (mode == 2) {
-        _image = null;
-        notifyListeners();
-      }
+      notifyListeners();
       return;
     }
+    _rdpCursorHidden = false;
     final image =
         await img.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888);
     if (image == null) return;

@@ -93,7 +93,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool get isRdp => widget.rdpProfile != null;
   Worker? _rdpStateWorker;
   Timer? _rdpResizeTimer;
-  bool _rdpAviRetried = false;
+  int _rdpAviRetryCount = 0;
 
   void _applyRdpDisplaySize(int w, int h) {
     if (!mounted || w <= 0 || h <= 0) return;
@@ -148,12 +148,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ? rdp.statusMessage.value
             : 'RDP 连接失败';
         if (profile.useAviTunnel &&
-            !_rdpAviRetried &&
+            _rdpAviRetryCount < 2 &&
             (msg.contains('0x0002000D') || msg.contains('TRANSPORT_FAILED'))) {
-          _rdpAviRetried = true;
+          _rdpAviRetryCount++;
           rdp.connectionState.value = RdpManager.stateConnecting;
-          rdp.statusMessage.value = 'Windows 会话切换中，正在自动重连 AVI 通道...';
-          Future.delayed(const Duration(milliseconds: 1600), () {
+          rdp.statusMessage.value =
+              'Windows 会话切换中，正在自动重连 AVI 通道 ($_rdpAviRetryCount/2)...';
+          Future.delayed(const Duration(milliseconds: 2500), () {
             if (mounted) {
               _startRdpSession();
             }
@@ -826,14 +827,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _anchorScrollY -= scrollY * threshold;
       }
       if ((scrollX != 0 || scrollY != 0) && !gFFI.inputModel.isViewCamera) {
-        await bind.sessionSendMouse(
-            sessionId: gFFI.sessionId,
-            msg: json.encode(gFFI.inputModel.modify({
-              'id': gFFI.inputModel.id,
-              'type': 'wheel',
-              'x': scrollX.toString(),
-              'y': scrollY.toString(),
-            })));
+        if (isRdp) {
+          final cx = gFFI.cursorModel.x.toInt();
+          final cy = gFFI.cursorModel.y.toInt();
+          if (scrollY != 0) {
+            RdpManager.instance.sendWheelEvent(false, scrollY, cx, cy);
+          }
+          if (scrollX != 0) {
+            RdpManager.instance.sendWheelEvent(true, scrollX, cx, cy);
+          }
+        } else {
+          await bind.sessionSendMouse(
+              sessionId: gFFI.sessionId,
+              msg: json.encode(gFFI.inputModel.modify({
+                'id': gFFI.inputModel.id,
+                'type': 'wheel',
+                'x': scrollX.toString(),
+                'y': scrollY.toString(),
+              })));
+        }
       }
     }
   }
@@ -2572,71 +2584,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     SizedBox.expand(
                       child: ImagePaint(ffiModel: gFFI.ffiModel),
                     ),
-                    if (isRdp)
-                      Positioned.fill(
-                        child: Obx(() {
-                          final rdp = RdpManager.instance;
-                          final st = rdp.connectionState.value;
-                          if (st == RdpManager.stateConnected) {
-                            return const IgnorePointer(
-                              child: SizedBox.shrink(),
-                            );
-                          }
-                          final isErr = st == RdpManager.stateError;
-                          final msg = rdp.statusMessage.value.isNotEmpty
-                              ? rdp.statusMessage.value
-                              : (isErr ? 'RDP 连接失败' : '正在连接 RDP...');
-                          return Container(
-                            color: Colors.black87,
-                            alignment: Alignment.center,
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (isErr)
-                                  const Icon(Icons.error_outline,
-                                      color: Colors.redAccent, size: 44)
-                                else
-                                  const CircularProgressIndicator(),
-                                const SizedBox(height: 16),
-                                Text(
-                                  msg,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (isErr)
-                                      ElevatedButton(
-                                        onPressed: () => _startRdpSession(),
-                                        child: const Text('重试'),
-                                      ),
-                                    if (isErr) const SizedBox(width: 12),
-                                    OutlinedButton(
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: Colors.white,
-                                        side: const BorderSide(
-                                            color: Colors.white54),
-                                      ),
-                                      onPressed: () {
-                                        if (Navigator.canPop(context)) {
-                                          Navigator.pop(context);
-                                        }
-                                      },
-                                      child: Text(isErr ? '返回' : '取消'),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          );
-                        }),
-                      ),
                     if (showCursorPaint) CursorPaint(widget.id),
                     if (gFFI.ffiModel.touchMode)
                       FloatingMouse(
@@ -3070,6 +3017,73 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           ];
         }(),
         _buildAnchorZoneAdjustOverlay(size),
+        if (isRdp)
+          Positioned.fill(
+            child: Obx(() {
+              final rdp = RdpManager.instance;
+              final st = rdp.connectionState.value;
+              if (st == RdpManager.stateConnected) {
+                return const IgnorePointer(
+                  child: SizedBox.shrink(),
+                );
+              }
+              final isErr = st == RdpManager.stateError;
+              final msg = rdp.statusMessage.value.isNotEmpty
+                  ? rdp.statusMessage.value
+                  : (isErr ? 'RDP 连接失败' : '正在连接 RDP...');
+              return Container(
+                color: Colors.black87,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isErr)
+                      const Icon(Icons.error_outline,
+                          color: Colors.redAccent, size: 44)
+                    else
+                      const CircularProgressIndicator(),
+                    const SizedBox(height: 16),
+                    Text(
+                      msg,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (isErr)
+                          ElevatedButton(
+                            onPressed: () {
+                              _rdpAviRetryCount = 0;
+                              _startRdpSession();
+                            },
+                            child: const Text('重试'),
+                          ),
+                        if (isErr) const SizedBox(width: 12),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: const BorderSide(color: Colors.white54),
+                          ),
+                          onPressed: () {
+                            if (Navigator.canPop(context)) {
+                              Navigator.pop(context);
+                            }
+                          },
+                          child: Text(isErr ? '返回' : '取消'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ),
         Positioned(
           top: 10,
           right: 10,
@@ -7245,20 +7259,26 @@ class ImagePaint extends StatelessWidget {
         final h = rdp.desktopHeight.value.toDouble();
         final drawW = (w * s).clamp(1.0, 16384.0);
         final drawH = (h * s).clamp(1.0, 16384.0);
-        return Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned(
-              left: c.x,
-              top: c.y + adjust,
-              width: drawW,
-              height: drawH,
-              child: Texture(
-                textureId: texId,
-                filterQuality: FilterQuality.low,
+        return Container(
+          color: Colors.black,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: c.x,
+                top: c.y + adjust,
+                width: drawW,
+                height: drawH,
+                child: ColoredBox(
+                  color: Colors.black,
+                  child: Texture(
+                    textureId: texId,
+                    filterQuality: FilterQuality.low,
+                  ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         );
       }
       return CustomPaint(
@@ -7284,6 +7304,9 @@ class CursorPaint extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = Provider.of<CursorModel>(context);
+    if (RdpManager.instance.isActive.value && m.isRdpCursorHidden) {
+      return const Offstage();
+    }
     final c = Provider.of<CanvasModel>(context);
     final ffiModel = Provider.of<FfiModel>(context);
     final s = c.scale;

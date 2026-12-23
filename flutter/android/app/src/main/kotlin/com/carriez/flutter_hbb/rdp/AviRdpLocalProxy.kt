@@ -198,7 +198,7 @@ class AviRdpLocalProxy(
                 }.toByteArray(Charsets.US_ASCII)
 
                 var sent = false
-                for (attempt in 0 until 2) {
+                for (attempt in 0 until 3) {
                     try {
                         upOut.write(reqHdr)
                         upOut.write(readBuf, 0, n)
@@ -210,7 +210,7 @@ class AviRdpLocalProxy(
                         sent = true
                         break
                     } catch (e: IOException) {
-                        if (attempt == 1 || !running.get()) throw e
+                        if (attempt == 2 || !running.get()) throw e
                         try {
                             upSocket?.close()
                         } catch (_: Throwable) {
@@ -244,6 +244,7 @@ class AviRdpLocalProxy(
     private fun openUpSocket(): Socket {
         return Socket().apply {
             tcpNoDelay = true
+            soTimeout = 30000
             connect(InetSocketAddress(remoteHost, remotePort), connectTimeoutMs)
         }
     }
