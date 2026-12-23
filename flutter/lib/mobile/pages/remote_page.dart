@@ -133,15 +133,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     };
     rdp.onPointerUpdatedCallback = (mode, w, h, hotX, hotY, rgba) {
       if (!mounted) return;
-      if (mode == 0 && w > 0 && h > 0 && rgba != null) {
-        // Heuristic: narrow/tall cursor or centered hotspot typical of I-beam text cursor (supports 100%-300% DPI)
-        final isIbeam = (w <= 40 && h >= 14 && (h / w) >= 1.2 && (hotX - w ~/ 2).abs() <= max(4, (w * 0.4).round()) && (hotY - h ~/ 2).abs() <= max(4, (h * 0.35).round()));
-        if (gFFI.cursorModel.isTextCursor.value != isIbeam) {
-          gFFI.cursorModel.isTextCursor.value = isIbeam;
-        }
-      } else if (mode != 0 && gFFI.cursorModel.isTextCursor.value) {
-        gFFI.cursorModel.isTextCursor.value = false;
-      }
+      gFFI.cursorModel.updateRdpCursor(mode, w, h, hotX, hotY, rgba);
     };
 
     _rdpStateWorker?.dispose();
@@ -183,17 +175,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
-    if (isRdp && widget.rdpProfile?.resolutionMode == 'auto') {
+    if (isRdp &&
+        RdpManager.instance.activeProfile.value?.resolutionMode == 'auto') {
       _rdpResizeTimer?.cancel();
       _rdpResizeTimer = Timer(const Duration(milliseconds: 350), () {
         if (!mounted || !RdpManager.instance.isActive.value) return;
+        final profile = RdpManager.instance.activeProfile.value;
+        if (profile == null || profile.resolutionMode != 'auto') return;
         final phys = View.of(context).physicalSize;
         final rawW = phys.width.round().clamp(640, 4096);
         final rawH = phys.height.round().clamp(480, 4096);
-        final profile = widget.rdpProfile;
-        final (w, h) = profile != null
-            ? profile.resolveTargetSize(rawW, rawH)
-            : (rawW, rawH.clamp(480, 2560));
+        final physLandscape = rawW > rawH;
+        final curLandscape = RdpManager.instance.desktopWidth.value >
+            RdpManager.instance.desktopHeight.value;
+        // Only auto-resize on actual screen orientation change, never on soft keyboard or system bar toggles.
+        if (physLandscape == curLandscape) return;
+        final (w, h) = profile.resolveTargetSize(rawW, rawH);
         if ((w - RdpManager.instance.desktopWidth.value).abs() > 8 ||
             (h - RdpManager.instance.desktopHeight.value).abs() > 8) {
           RdpManager.instance.updateResolution(w, h);
@@ -9013,7 +9010,7 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
 
         void applyResolutionChange(int w, int h) {
           if (isRdpActive) {
-            RdpManager.instance.updateResolution(w, h);
+            RdpManager.instance.updateResolution(w, h, manual: true);
             return;
           }
           bind.sessionChangeResolution(

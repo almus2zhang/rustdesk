@@ -383,7 +383,12 @@ class RdpManager {
     }
   }
 
-  Future<void> updateResolution(int width, int height, {int? dpiScale}) async {
+  Future<void> updateResolution(
+    int width,
+    int height, {
+    int? dpiScale,
+    bool manual = false,
+  }) async {
     if (!isActive.value || kIsWeb || !Platform.isAndroid) return;
     var tw = width;
     var th = height;
@@ -395,8 +400,13 @@ class RdpManager {
     final w = (tw.clamp(640, 4096) ~/ 4) * 4;
     final h = (th.clamp(480, 2560) ~/ 4) * 4;
     final dpi = (dpiScale ?? activeProfile.value?.dpiScale ?? 200).clamp(100, 500);
-    if (dpiScale != null && activeProfile.value != null) {
-      activeProfile.value = activeProfile.value!.copyWith(dpiScale: dpi);
+    if (activeProfile.value != null) {
+      activeProfile.value = activeProfile.value!.copyWith(
+        dpiScale: dpi,
+        resolutionMode: manual ? 'custom' : null,
+        customWidth: manual ? w : null,
+        customHeight: manual ? h : null,
+      );
     }
     desktopWidth.value = w;
     desktopHeight.value = h;

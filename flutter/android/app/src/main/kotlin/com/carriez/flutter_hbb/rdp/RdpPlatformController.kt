@@ -84,8 +84,10 @@ class RdpPlatformController(
                 val height = (call.argument<Int>("height") ?: 1080).coerceIn(480, 2560) / 4 * 4
                 val dpiScale = (call.argument<Int>("dpiScale") ?: 200).coerceIn(100, 500)
                 surfaceProducer?.let { producer ->
-                    producer.setSize(width, height)
-                    bridge?.attachSurface(producer.surface, width, height)
+                    if (producer.width != width || producer.height != height) {
+                        producer.setSize(width, height)
+                        bridge?.attachSurface(producer.surface, width, height)
+                    }
                 }
                 bridge?.updateResolution(width, height, dpiScale)
                 result.success(null)
@@ -308,8 +310,10 @@ class RdpPlatformController(
         mainHandler.post {
             if (width > 0 && height > 0) {
                 surfaceProducer?.let { producer ->
-                    producer.setSize(width, height)
-                    bridge?.attachSurface(producer.surface, width, height)
+                    if (producer.width != width || producer.height != height) {
+                        producer.setSize(width, height)
+                        bridge?.attachSurface(producer.surface, width, height)
+                    }
                 }
             }
             channel.invokeMethod("onDesktopResized", mapOf("width" to width, "height" to height))

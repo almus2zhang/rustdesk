@@ -4865,6 +4865,57 @@ class CursorModel with ChangeNotifier {
     _updateCurData();
   }
 
+  Future<void> updateRdpCursor(
+    int mode,
+    int w,
+    int h,
+    int hotX,
+    int hotY,
+    Uint8List? rgba,
+  ) async {
+    if (mode != 0 ||
+        w <= 0 ||
+        h <= 0 ||
+        rgba == null ||
+        rgba.length < w * h * 4) {
+      if (_isTextCursor.value) {
+        _isTextCursor.value = false;
+      }
+      if (mode == 2) {
+        _image = null;
+        notifyListeners();
+      }
+      return;
+    }
+    final image =
+        await img.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888);
+    if (image == null) return;
+    final id = 'rdp_${w}_${h}_${hotX}_$hotY';
+    final imgOrigin = img2.Image.fromBytes(
+      width: w,
+      height: h,
+      bytes: rgba.buffer,
+      order: img2.ChannelOrder.rgba,
+    );
+    final cache = CursorData(
+      peerId: peerId,
+      id: id,
+      image: imgOrigin,
+      scale: 1.0,
+      data: rgba,
+      hotxOrigin: hotX.toDouble(),
+      hotyOrigin: hotY.toDouble(),
+      width: w,
+      height: h,
+      isTextHint: false,
+    );
+    _id = id;
+    _cacheMap[id] = cache;
+    _images[id]?.item1.dispose();
+    _images[id] = Tuple3(image, hotX.toDouble(), hotY.toDouble());
+    _updateCurData();
+  }
+
   Future<bool> _updateCache(
     Uint8List rgba,
     ui.Image image,
