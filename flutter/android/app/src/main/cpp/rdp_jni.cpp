@@ -111,6 +111,14 @@ static JNIEnv* getEnv(RdpContextHolder* ctx, bool* attached) {
     return env;
 }
 
+static void clearJniException(JNIEnv* env, const char* where) {
+    if (env && env->ExceptionCheck()) {
+        LOGE("JNI exception in %s", where ? where : "unknown");
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+}
+
 static void notifyState(RdpContextHolder* ctx, int state, const char* msg) {
     LOGI("notifyState(%d): %s", state, msg ? msg : "");
     if (!ctx || !ctx->callbackObj) return;
@@ -119,9 +127,11 @@ static void notifyState(RdpContextHolder* ctx, int state, const char* msg) {
     if (!env) return;
     jclass cls = env->GetObjectClass(ctx->callbackObj);
     jmethodID mid = env->GetMethodID(cls, "onConnectionStateChanged", "(ILjava/lang/String;)V");
+    clearJniException(env, "notifyState/GetMethodID");
     if (mid) {
-        jstring jmsg = env->NewStringUTF(msg);
+        jstring jmsg = env->NewStringUTF(msg ? msg : "");
         env->CallVoidMethod(ctx->callbackObj, mid, state, jmsg);
+        clearJniException(env, "notifyState/CallVoidMethod");
         env->DeleteLocalRef(jmsg);
     }
     env->DeleteLocalRef(cls);
@@ -135,9 +145,11 @@ static void notifyRemoteClipboard(RdpContextHolder* ctx, const char* text) {
     if (!env) return;
     jclass cls = env->GetObjectClass(ctx->callbackObj);
     jmethodID mid = env->GetMethodID(cls, "onRemoteClipboardText", "(Ljava/lang/String;)V");
+    clearJniException(env, "notifyRemoteClipboard/GetMethodID");
     if (mid) {
         jstring jtxt = env->NewStringUTF(text);
         env->CallVoidMethod(ctx->callbackObj, mid, jtxt);
+        clearJniException(env, "notifyRemoteClipboard/CallVoidMethod");
         env->DeleteLocalRef(jtxt);
     }
     env->DeleteLocalRef(cls);
@@ -242,6 +254,7 @@ static void notifyPointerUpdated(RdpContextHolder* ctx, int mode, int w, int h, 
     if (!env) return;
     jclass cls = env->GetObjectClass(ctx->callbackObj);
     jmethodID mid = env->GetMethodID(cls, "onPointerUpdated", "(IIIII[B)V");
+    clearJniException(env, "notifyPointerUpdated/GetMethodID");
     if (mid) {
         jbyteArray arr = nullptr;
         if (rgba && len > 0) {
@@ -252,6 +265,7 @@ static void notifyPointerUpdated(RdpContextHolder* ctx, int mode, int w, int h, 
             }
         }
         env->CallVoidMethod(ctx->callbackObj, mid, mode, w, h, hotX, hotY, arr);
+        clearJniException(env, "notifyPointerUpdated/CallVoidMethod");
         if (arr) env->DeleteLocalRef(arr);
     }
     env->DeleteLocalRef(cls);
@@ -265,8 +279,10 @@ static void notifyPointerPosition(RdpContextHolder* ctx, int x, int y) {
     if (!env) return;
     jclass cls = env->GetObjectClass(ctx->callbackObj);
     jmethodID mid = env->GetMethodID(cls, "onPointerPosition", "(II)V");
+    clearJniException(env, "notifyPointerPosition/GetMethodID");
     if (mid) {
         env->CallVoidMethod(ctx->callbackObj, mid, x, y);
+        clearJniException(env, "notifyPointerPosition/CallVoidMethod");
     }
     env->DeleteLocalRef(cls);
     if (attached) ctx->jvm->DetachCurrentThread();
@@ -279,8 +295,10 @@ static void notifyDesktopResized(RdpContextHolder* ctx, int width, int height) {
     if (!env) return;
     jclass cls = env->GetObjectClass(ctx->callbackObj);
     jmethodID mid = env->GetMethodID(cls, "onDesktopResized", "(II)V");
+    clearJniException(env, "notifyDesktopResized/GetMethodID");
     if (mid) {
         env->CallVoidMethod(ctx->callbackObj, mid, width, height);
+        clearJniException(env, "notifyDesktopResized/CallVoidMethod");
     }
     env->DeleteLocalRef(cls);
     if (attached) ctx->jvm->DetachCurrentThread();

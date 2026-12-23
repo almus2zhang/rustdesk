@@ -5,3 +5,6 @@
 
 # Keep rustls-platform-verifier classes for JNI
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+
+# Keep FreeRDP JNI bridge and native callback classes
+-keep, includedescriptorclasses class com.carriez.flutter_hbb.rdp.** { *; }
