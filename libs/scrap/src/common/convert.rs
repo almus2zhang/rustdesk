@@ -180,18 +180,22 @@ pub fn convert_to_yuv(
 
             // Use full-range JPEG BT.601 (J444: 0..255) for I444 to avoid limited-range
             // black-level lifting (16..235) and grey washout on text/UI.
-            call_yuv!(ARGBToJ444(
-                input,
-                input_stride as _,
-                dst_y,
-                dst_stride_y as _,
-                dst_u,
-                dst_stride_u as _,
-                dst_v,
-                dst_stride_v as _,
-                src_width as _,
-                src_height as _,
-            ));
+            // (vcpkg's libyuv does not export ARGBToJ444, so convert directly with exact
+            // JFIF/BT.601 full-range fixed-point coefficients matching libyuv J444ToARGB.)
+            unsafe {
+                bgra_to_j444(
+                    input,
+                    input_stride,
+                    dst_y,
+                    dst_stride_y,
+                    dst_u,
+                    dst_stride_u,
+                    dst_v,
+                    dst_stride_v,
+                    src_width,
+                    src_height,
+                );
+            }
         }
         _ => {
             bail!(unsupported);
@@ -235,6 +239,41 @@ pub fn convert(captured: &PixelBuffer, pixfmt: crate::Pixfmt, dst: &mut Vec<u8>)
         }
     }
     Ok(())
+}
+
+/// Convert little-endian BGRA (libyuv ARGB) to full-range BT.601 / JPEG planar YUV 4:4:4 (J444).
+/// Matches libyuv's J444ToARGB / J444ToABGR (kYuvJPEGConstants): Y, U, V in 0..=255.
+#[cfg(not(target_os = "ios"))]
+unsafe fn bgra_to_j444(
+    src_bgra: *const u8,
+    src_stride: usize,
+    dst_y: *mut u8,
+    dst_stride_y: usize,
+    dst_u: *mut u8,
+    dst_stride_u: usize,
+    dst_v: *mut u8,
+    dst_stride_v: usize,
+    width: usize,
+    height: usize,
+) {
+    for row in 0..height {
+        let srow = std::slice::from_raw_parts(src_bgra.add(row * src_stride), width * 4);
+        let yrow = std::slice::from_raw_parts_mut(dst_y.add(row * dst_stride_y), width);
+        let urow = std::slice::from_raw_parts_mut(dst_u.add(row * dst_stride_u), width);
+        let vrow = std::slice::from_raw_parts_mut(dst_v.add(row * dst_stride_v), width);
+        for x in 0..width {
+            let off = x * 4;
+            let b = srow[off] as i32;
+            let g = srow[off + 1] as i32;
+            let r = srow[off + 2] as i32;
+            let y = (77 * r + 150 * g + 29 * b + 128) >> 8;
+            let u = ((-43 * r - 85 * g + 128 * b + 128) >> 8) + 128;
+            let v = ((128 * r - 107 * g - 21 * b + 128) >> 8) + 128;
+            yrow[x] = y.clamp(0, 255) as u8;
+            urow[x] = u.clamp(0, 255) as u8;
+            vrow[x] = v.clamp(0, 255) as u8;
+        }
+    }
 }
 
 /// Convert a raw BGRA buffer to I420/NV12 for software/hardware encoders.
