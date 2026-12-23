@@ -1137,7 +1137,7 @@ jobs:
         with:
           path: |
             flutter/android/app/src/main/cpp/third_party/freerdp
-          key: freerdp-3.9.0-openssl-3.3.2-arm64-${{ env.NDK_VERSION }}-v1
+          key: freerdp-3.9.0-openssl-3.3.2-shared-arm64-${{ env.NDK_VERSION }}-v2
 
       - name: Build FreeRDP Android (arm64-v8a)
         if: matrix.job.target == 'aarch64-linux-android'
@@ -1150,9 +1150,7 @@ jobs:
             ./flutter/build_freerdp_android.sh
           else
             mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
-            cp ./flutter/android/app/src/main/cpp/third_party/freerdp/libs/arm64-v8a/libfreerdp3.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
-            cp ./flutter/android/app/src/main/cpp/third_party/freerdp/libs/arm64-v8a/libfreerdp-client3.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
-            cp ./flutter/android/app/src/main/cpp/third_party/freerdp/libs/arm64-v8a/libwinpr3.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
+            cp ./flutter/android/app/src/main/cpp/third_party/freerdp/libs/arm64-v8a/*.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
           fi
 
       - name: Build rustdesk

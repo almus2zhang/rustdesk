@@ -33,7 +33,12 @@ else()
         "${FREERDP_DIR}/libs/${ANDROID_ABI}/libwinpr3.so")
 
     set(EXTRA_LIBS "")
-    if(EXISTS "${FREERDP_DIR}/libs/${ANDROID_ABI}/libcrypto.a")
+    if(EXISTS "${FREERDP_DIR}/libs/${ANDROID_ABI}/libcrypto.so")
+        add_library(rdp_crypto SHARED IMPORTED)
+        set_target_properties(rdp_crypto PROPERTIES IMPORTED_LOCATION
+            "${FREERDP_DIR}/libs/${ANDROID_ABI}/libcrypto.so")
+        list(APPEND EXTRA_LIBS rdp_crypto)
+    elseif(EXISTS "${FREERDP_DIR}/libs/${ANDROID_ABI}/libcrypto.a")
         add_library(rdp_crypto STATIC IMPORTED)
         set_target_properties(rdp_crypto PROPERTIES IMPORTED_LOCATION
             "${FREERDP_DIR}/libs/${ANDROID_ABI}/libcrypto.a")
