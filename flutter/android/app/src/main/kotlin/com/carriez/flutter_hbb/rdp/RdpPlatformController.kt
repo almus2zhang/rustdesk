@@ -81,7 +81,7 @@ class RdpPlatformController(
             }
             "updateResolution" -> {
                 val width = (call.argument<Int>("width") ?: 1920).coerceIn(640, 4096) / 4 * 4
-                val height = (call.argument<Int>("height") ?: 1080).coerceIn(480, 2560) / 4 * 4
+                val height = (call.argument<Int>("height") ?: 1080).coerceIn(480, 4096) / 4 * 4
                 val dpiScale = (call.argument<Int>("dpiScale") ?: 200).coerceIn(100, 500)
                 surfaceProducer?.let { producer ->
                     producer.setSize(width, height)
@@ -140,7 +140,7 @@ class RdpPlatformController(
         val useAviTunnel = call.argument<Boolean>("useAviTunnel") ?: false
         val rdpInnerPort = call.argument<Int>("rdpInnerPort") ?: 3389
         val width = ((call.argument<Int>("width") ?: 1920).coerceIn(640, 4096) / 4) * 4
-        val height = ((call.argument<Int>("height") ?: 1080).coerceIn(480, 2560) / 4) * 4
+        val height = ((call.argument<Int>("height") ?: 1080).coerceIn(480, 4096) / 4) * 4
         val dpiScale = (call.argument<Int>("dpiScale") ?: 200).coerceIn(100, 500)
         val graphicsMode = call.argument<Int>("graphicsMode") ?: 0
         val bandwidthProfile = call.argument<Int>("bandwidthProfile") ?: 0

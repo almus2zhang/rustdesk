@@ -110,7 +110,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.ffiModel.pi.platform = kPeerPlatformWindows;
     gFFI.ffiModel.pi.isSet.value = true;
     gFFI.ffiModel.permissions['keyboard'] = true;
-    gFFI.canvasModel.updateViewStyle();
+    gFFI.ffiModel.updateCurDisplay(gFFI.sessionId, updateCursorPos: true);
   }
 
   Future<void> _startRdpSession() async {
@@ -119,7 +119,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final view = View.of(context);
     final physSize = view.physicalSize;
     final physW = physSize.width.round().clamp(640, 4096);
-    final physH = physSize.height.round().clamp(480, 2560);
+    final physH = physSize.height.round().clamp(480, 4096);
 
     final rdp = RdpManager.instance;
     rdp.onDesktopResizedCallback = (w, h) {
@@ -187,7 +187,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         if (!mounted || !RdpManager.instance.isActive.value) return;
         final phys = View.of(context).physicalSize;
         final w = phys.width.round().clamp(640, 4096);
-        final h = phys.height.round().clamp(480, 2560);
+        final h = phys.height.round().clamp(480, 4096);
         if ((w - RdpManager.instance.desktopWidth.value).abs() > 8 ||
             (h - RdpManager.instance.desktopHeight.value).abs() > 8) {
           RdpManager.instance.updateResolution(w, h);
@@ -8981,6 +8981,7 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
   final visible = ffiModel.keyboard && display != null;
   if (!visible) return null;
 
+  final isRdpActive = RdpManager.instance.isActive.value;
   final isZh = localeName.startsWith('zh');
   final isPortrait = display.height > display.width;
   final res1x =
@@ -8995,6 +8996,7 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
     onPressed: () {
       ffi.dialogManager.show((setState, close, ctx) {
         void sendSavedDpiIfAny() {
+          if (isRdpActive) return;
           final savedDpi = bind.mainGetPeerOptionSync(id: id, key: 'custom-dpi-scale');
           if (savedDpi.isNotEmpty) {
             bind.sessionPeerOption(
@@ -9005,24 +9007,70 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
           }
         }
 
+        void applyResolutionChange(int w, int h) {
+          if (isRdpActive) {
+            RdpManager.instance.updateResolution(w, h);
+            return;
+          }
+          bind.sessionChangeResolution(
+            sessionId: ffi.sessionId,
+            display: pi.currentDisplay,
+            width: w,
+            height: h,
+          );
+          bind.mainSetPeerOptionSync(
+            id: id,
+            key: 'custom-resolution',
+            value: '${w}x$h',
+          );
+          if (ffi.canvasModel.isSingleAppMode) {
+            ffi.canvasModel.setSingleAppResolution('${w}x$h');
+          }
+          sendSavedDpiIfAny();
+        }
+
+        final rdpPresets = isRdpActive
+            ? <(int, int)>[
+                (1920, 1080),
+                (2560, 1440),
+                (3000, 1920),
+                (1280, 720),
+              ]
+            : const <(int, int)>[];
+
         final children = <Widget>[
           // Windows 屏幕缩放 (DPI) 滑块卡片（最顶上）
           StatefulBuilder(
             builder: (ctx, setDpiState) {
-              final savedDpiStr = bind.mainGetPeerOptionSync(id: id, key: 'custom-dpi-scale');
-              int curDpi = int.tryParse(savedDpiStr) ?? 100;
-              if (curDpi < 100 || curDpi > 250) curDpi = 100;
+              int curDpi;
+              if (isRdpActive) {
+                curDpi = RdpManager.instance.activeProfile.value?.dpiScale ?? 200;
+                if (curDpi < 100 || curDpi > 300) curDpi = 200;
+              } else {
+                final savedDpiStr = bind.mainGetPeerOptionSync(id: id, key: 'custom-dpi-scale');
+                curDpi = int.tryParse(savedDpiStr) ?? 100;
+                if (curDpi < 100 || curDpi > 250) curDpi = 100;
+              }
 
               void applyDpi(int newDpi) {
                 setDpiState(() {
                   curDpi = newDpi;
                 });
-                bind.mainSetPeerOptionSync(id: id, key: 'custom-dpi-scale', value: '$newDpi');
-                bind.sessionPeerOption(
-                  sessionId: ffi.sessionId,
-                  name: 'set_display_dpi',
-                  value: '$newDpi',
-                );
+                if (isRdpActive) {
+                  final rdp = RdpManager.instance;
+                  rdp.updateResolution(
+                    rdp.desktopWidth.value,
+                    rdp.desktopHeight.value,
+                    dpiScale: newDpi,
+                  );
+                } else {
+                  bind.mainSetPeerOptionSync(id: id, key: 'custom-dpi-scale', value: '$newDpi');
+                  bind.sessionPeerOption(
+                    sessionId: ffi.sessionId,
+                    name: 'set_display_dpi',
+                    value: '$newDpi',
+                  );
+                }
                 BotToast.showText(
                   text: isZh ? '已将 Windows 系统 DPI 缩放设为 $newDpi%' : 'Set Windows DPI Scale to $newDpi%',
                 );
@@ -9064,11 +9112,13 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    // Quick preset buttons for 100%, 125%, 150%, 175%, 200%
+                    // Quick preset buttons for 100%, 125%, 150%, 175%, 200% (plus 250% for RDP)
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        for (final d in [100, 125, 150, 175, 200]) ...[
+                        for (final d in isRdpActive
+                            ? [100, 150, 200, 250, 300]
+                            : [100, 125, 150, 175, 200]) ...[
                           InkWell(
                             onTap: () => applyDpi(d),
                             child: Container(
@@ -9096,10 +9146,10 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
                     ),
                     const SizedBox(height: 4),
                     Slider(
-                      value: curDpi.toDouble().clamp(100.0, 250.0),
+                      value: curDpi.toDouble().clamp(100.0, isRdpActive ? 300.0 : 250.0),
                       min: 100,
-                      max: 250,
-                      divisions: 6,
+                      max: isRdpActive ? 300 : 250,
+                      divisions: isRdpActive ? 8 : 6,
                       activeColor: const Color(0xFF0071FF),
                       inactiveColor: Colors.black12,
                       onChanged: (val) {
@@ -9113,6 +9163,16 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
             },
           ),
           const Divider(color: MyTheme.border),
+          for (var p in rdpPresets)
+            getRadio<String>(
+              Text('${p.$1}x${p.$2}'),
+              '${p.$1}x${p.$2}',
+              '${display.width}x${display.height}',
+              (value) {
+                close();
+                applyResolutionChange(p.$1, p.$2);
+              },
+            ),
           for (var e in resolutions)
             getRadio<String>(
               Text('${e.width}x${e.height}'),
@@ -9120,21 +9180,7 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
               '${display.width}x${display.height}',
               (value) {
                 close();
-                bind.sessionChangeResolution(
-                  sessionId: ffi.sessionId,
-                  display: pi.currentDisplay,
-                  width: e.width,
-                  height: e.height,
-                );
-                bind.mainSetPeerOptionSync(
-                  id: id,
-                  key: 'custom-resolution',
-                  value: '${e.width}x${e.height}',
-                );
-                if (ffi.canvasModel.isSingleAppMode) {
-                  ffi.canvasModel.setSingleAppResolution('${e.width}x${e.height}');
-                }
-                sendSavedDpiIfAny();
+                applyResolutionChange(e.width, e.height);
               },
             ),
           const Divider(color: MyTheme.border),
@@ -9149,26 +9195,14 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
             ),
             onTap: () {
               close();
-              bind.sessionChangeResolution(
-                sessionId: ffi.sessionId,
-                display: pi.currentDisplay,
-                width: res1x.width,
-                height: res1x.height,
-              );
-              bind.mainSetPeerOptionSync(
-                id: id,
-                key: 'custom-vdd-scale',
-                value: '1.0',
-              );
-              bind.mainSetPeerOptionSync(
-                id: id,
-                key: 'custom-resolution',
-                value: '${res1x.width}x${res1x.height}',
-              );
-              if (ffi.canvasModel.isSingleAppMode) {
-                ffi.canvasModel.setSingleAppResolution('${res1x.width}x${res1x.height}');
+              if (!isRdpActive) {
+                bind.mainSetPeerOptionSync(
+                  id: id,
+                  key: 'custom-vdd-scale',
+                  value: '1.0',
+                );
               }
-              sendSavedDpiIfAny();
+              applyResolutionChange(res1x.width, res1x.height);
             },
           ),
           ListTile(
@@ -9182,26 +9216,14 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
             ),
             onTap: () {
               close();
-              bind.sessionChangeResolution(
-                sessionId: ffi.sessionId,
-                display: pi.currentDisplay,
-                width: res15x.width,
-                height: res15x.height,
-              );
-              bind.mainSetPeerOptionSync(
-                id: id,
-                key: 'custom-vdd-scale',
-                value: '1.5',
-              );
-              bind.mainSetPeerOptionSync(
-                id: id,
-                key: 'custom-resolution',
-                value: '${res15x.width}x${res15x.height}',
-              );
-              if (ffi.canvasModel.isSingleAppMode) {
-                ffi.canvasModel.setSingleAppResolution('${res15x.width}x${res15x.height}');
+              if (!isRdpActive) {
+                bind.mainSetPeerOptionSync(
+                  id: id,
+                  key: 'custom-vdd-scale',
+                  value: '1.5',
+                );
               }
-              sendSavedDpiIfAny();
+              applyResolutionChange(res15x.width, res15x.height);
             },
           ),
           ListTile(
@@ -9215,26 +9237,14 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
             ),
             onTap: () {
               close();
-              bind.sessionChangeResolution(
-                sessionId: ffi.sessionId,
-                display: pi.currentDisplay,
-                width: res2x.width,
-                height: res2x.height,
-              );
-              bind.mainSetPeerOptionSync(
-                id: id,
-                key: 'custom-vdd-scale',
-                value: '2.0',
-              );
-              bind.mainSetPeerOptionSync(
-                id: id,
-                key: 'custom-resolution',
-                value: '${res2x.width}x${res2x.height}',
-              );
-              if (ffi.canvasModel.isSingleAppMode) {
-                ffi.canvasModel.setSingleAppResolution('${res2x.width}x${res2x.height}');
+              if (!isRdpActive) {
+                bind.mainSetPeerOptionSync(
+                  id: id,
+                  key: 'custom-vdd-scale',
+                  value: '2.0',
+                );
               }
-              sendSavedDpiIfAny();
+              applyResolutionChange(res2x.width, res2x.height);
             },
           ),
           ListTile(
@@ -9247,17 +9257,7 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
               close();
               final w = isPortrait ? 1264 : 2800;
               final h = isPortrait ? 2800 : 1264;
-              bind.sessionChangeResolution(
-                sessionId: ffi.sessionId,
-                display: pi.currentDisplay,
-                width: w,
-                height: h,
-              );
-              bind.mainSetPeerOptionSync(
-                id: id,
-                key: 'custom-resolution',
-                value: '${w}x$h',
-              );
+              applyResolutionChange(w, h);
             },
           ),
           ListTile(
@@ -9272,17 +9272,7 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
               close();
               final w = isPortrait ? 1080 : 2400;
               final h = isPortrait ? 2400 : 1080;
-              bind.sessionChangeResolution(
-                sessionId: ffi.sessionId,
-                display: pi.currentDisplay,
-                width: w,
-                height: h,
-              );
-              bind.mainSetPeerOptionSync(
-                id: id,
-                key: 'custom-resolution',
-                value: '${w}x$h',
-              );
+              applyResolutionChange(w, h);
             },
           ),
           ListTile(
@@ -9300,17 +9290,7 @@ TTextMenu? getResolutionMenu(BuildContext context, FFI ffi, String id) {
                 initialWidth: res1x.width,
                 initialHeight: res1x.height,
                 onConfirm: (w, h) {
-                  bind.sessionChangeResolution(
-                    sessionId: ffi.sessionId,
-                    display: pi.currentDisplay,
-                    width: w,
-                    height: h,
-                  );
-                  bind.mainSetPeerOptionSync(
-                    id: id,
-                    key: 'custom-resolution',
-                    value: '${w}x$h',
-                  );
+                  applyResolutionChange(w, h);
                 },
               );
             },

@@ -1321,7 +1321,9 @@ class FfiModel with ChangeNotifier {
       // updating pointer lock center. This prevents stale center calculations.
       await parent.target?.canvasModel
           .updateViewStyle(refreshMousePos: updateCursorPos);
-      _updateSessionWidthHeight(sessionId);
+      if (!RdpManager.instance.isActive.value) {
+        _updateSessionWidthHeight(sessionId);
+      }
 
       // Keep pointer lock center in sync when using relative mouse mode.
       // Note: updatePointerLockCenter is async-safe (handles errors internally),
@@ -2570,19 +2572,35 @@ class ImageModel with ChangeNotifier {
 
   // mobile only
   double get maxScale {
-    if (_image == null) return 1.5;
+    final imgW = _image?.width ??
+        (RdpManager.instance.isActive.value
+            ? RdpManager.instance.desktopWidth.value
+            : 0);
+    final imgH = _image?.height ??
+        (RdpManager.instance.isActive.value
+            ? RdpManager.instance.desktopHeight.value
+            : 0);
+    if (imgW <= 0 || imgH <= 0) return 1.5;
     final size = parent.target!.canvasModel.getSize();
-    final xscale = size.width / _image!.width;
-    final yscale = size.height / _image!.height;
+    final xscale = size.width / imgW;
+    final yscale = size.height / imgH;
     return max(1.5, max(xscale, yscale));
   }
 
   // mobile only
   double get minScale {
-    if (_image == null) return 1.5;
+    final imgW = _image?.width ??
+        (RdpManager.instance.isActive.value
+            ? RdpManager.instance.desktopWidth.value
+            : 0);
+    final imgH = _image?.height ??
+        (RdpManager.instance.isActive.value
+            ? RdpManager.instance.desktopHeight.value
+            : 0);
+    if (imgW <= 0 || imgH <= 0) return 1.5;
     final size = parent.target!.canvasModel.getSize();
-    final xscale = size.width / _image!.width;
-    final yscale = size.height / _image!.height;
+    final xscale = size.width / imgW;
+    final yscale = size.height / imgH;
     return min(xscale, yscale) / 1.5;
   }
 
@@ -3913,7 +3931,8 @@ class CanvasModel with ChangeNotifier {
     if (isSingleAppMode && !allowSingleAppZoom && !isSingleAppTempFullScreen) {
       return;
     }
-    if (parent.target?.imageModel.image == null) return;
+    if (parent.target?.imageModel.image == null &&
+        !RdpManager.instance.isActive.value) return;
     final s = _scale;
     _scale *= v;
     double maxs = parent.target?.imageModel.maxScale ?? 1;
@@ -4657,7 +4676,8 @@ class CursorModel with ChangeNotifier {
     }
     double dx = delta.dx;
     double dy = delta.dy;
-    if (parent.target?.imageModel.image == null) return;
+    if (parent.target?.imageModel.image == null &&
+        !RdpManager.instance.isActive.value) return;
     final scale = parent.target?.canvasModel.scale ?? 1.0;
     dx /= scale;
     dy /= scale;
