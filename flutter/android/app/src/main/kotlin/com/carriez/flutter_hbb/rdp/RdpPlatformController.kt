@@ -29,8 +29,7 @@ class RdpPlatformController(
 
     private var bridge: FreeRdpBridge? = null
     private var aviProxy: AviRdpLocalProxy? = null
-    private var textureEntry: TextureRegistry.SurfaceTextureEntry? = null
-    private var renderSurface: Surface? = null
+    private var surfaceProducer: TextureRegistry.SurfaceProducer? = null
     private var envInitialized = false
 
     init {
@@ -84,7 +83,10 @@ class RdpPlatformController(
                 val width = (call.argument<Int>("width") ?: 1920).coerceIn(640, 4096) / 4 * 4
                 val height = (call.argument<Int>("height") ?: 1080).coerceIn(480, 2560) / 4 * 4
                 val dpiScale = (call.argument<Int>("dpiScale") ?: 200).coerceIn(100, 500)
-                textureEntry?.surfaceTexture()?.setDefaultBufferSize(width, height)
+                surfaceProducer?.let { producer ->
+                    producer.setSize(width, height)
+                    bridge?.attachSurface(producer.surface, width, height)
+                }
                 bridge?.updateResolution(width, height, dpiScale)
                 result.success(null)
             }
@@ -147,18 +149,17 @@ class RdpPlatformController(
         val ignoreCert = call.argument<Boolean>("ignoreCert") ?: true
 
         try {
-            val entry = textureRegistry.createSurfaceTexture()
-            entry.surfaceTexture().setDefaultBufferSize(width, height)
-            val surface = Surface(entry.surfaceTexture())
-            textureEntry = entry
-            renderSurface = surface
+            val producer = textureRegistry.createSurfaceProducer()
+            producer.setSize(width, height)
+            val surface = producer.surface
+            surfaceProducer = producer
 
             val b = FreeRdpBridge(this)
             b.initContext()
             b.attachSurface(surface, width, height)
             bridge = b
 
-            val textureId = entry.id()
+            val textureId = producer.id()
             result.success(mapOf("textureId" to textureId, "width" to width, "height" to height))
 
             fun startFreeRdpConnect(targetHost: String, targetPort: Int) {
@@ -241,15 +242,10 @@ class RdpPlatformController(
         }
         aviProxy = null
         try {
-            renderSurface?.release()
+            surfaceProducer?.release()
         } catch (_: Throwable) {
         }
-        renderSurface = null
-        try {
-            textureEntry?.release()
-        } catch (_: Throwable) {
-        }
-        textureEntry = null
+        surfaceProducer = null
     }
 
     fun dispose() {
@@ -311,7 +307,10 @@ class RdpPlatformController(
     override fun onDesktopResized(width: Int, height: Int) {
         mainHandler.post {
             if (width > 0 && height > 0) {
-                textureEntry?.surfaceTexture()?.setDefaultBufferSize(width, height)
+                surfaceProducer?.let { producer ->
+                    producer.setSize(width, height)
+                    bridge?.attachSurface(producer.surface, width, height)
+                }
             }
             channel.invokeMethod("onDesktopResized", mapOf("width" to width, "height" to height))
         }
