@@ -132,8 +132,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     rdp.onPointerUpdatedCallback = (mode, w, h, hotX, hotY, rgba) {
       if (!mounted) return;
       if (mode == 0 && w > 0 && h > 0 && rgba != null) {
-        // Heuristic: narrow/tall cursor or centered hotspot typical of I-beam text cursor
-        final isIbeam = (w <= 20 && h >= 14 && (hotX - w ~/ 2).abs() <= 4 && (hotY - h ~/ 2).abs() <= 4);
+        // Heuristic: narrow/tall cursor or centered hotspot typical of I-beam text cursor (supports 100%-300% DPI)
+        final isIbeam = (w <= 40 && h >= 14 && (h / w) >= 1.2 && (hotX - w ~/ 2).abs() <= max(4, (w * 0.4).round()) && (hotY - h ~/ 2).abs() <= max(4, (h * 0.35).round()));
         if (gFFI.cursorModel.isTextCursor.value != isIbeam) {
           gFFI.cursorModel.isTextCursor.value = isIbeam;
         }

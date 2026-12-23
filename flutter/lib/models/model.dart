@@ -42,6 +42,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
+import '../mobile/rdp/rdp_manager.dart';
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
@@ -2928,7 +2929,9 @@ class CanvasModel with ChangeNotifier {
 
   updateViewStyle(
       {bool force = false, refreshMousePos = true, notify = true}) async {
-    final style = await bind.sessionGetViewStyle(sessionId: sessionId);
+    final style = RdpManager.instance.isActive.value
+        ? kRemoteViewStyleAdaptive
+        : await bind.sessionGetViewStyle(sessionId: sessionId);
     if (style == null) {
       return;
     }
@@ -4367,11 +4370,13 @@ class CursorModel with ChangeNotifier {
     final activeH = maxY - minY + 1;
     final midX = (minX + maxX) / 2.0;
     final midY = (minY + maxY) / 2.0;
-    if ((data.hotxOrigin - midX).abs() > 6 ||
-        (data.hotyOrigin - midY).abs() > 8) {
+    final maxHotDx = max(6.0, activeW * 0.4);
+    final maxHotDy = max(8.0, activeH * 0.35);
+    if ((data.hotxOrigin - midX).abs() > maxHotDx ||
+        (data.hotyOrigin - midY).abs() > maxHotDy) {
       return false;
     }
-    return activeH >= 10 && activeW <= 16 && (activeH / activeW) >= 1.2;
+    return activeH >= 10 && activeW <= 36 && (activeH / activeW) >= 1.2;
   }
 
   // Only for mobile, touch mode
