@@ -14,6 +14,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../common.dart';
+import '../../mobile/rdp/rdp_manager.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import 'peer_card.dart';
@@ -177,6 +178,21 @@ class _PeersViewState extends State<_PeersView>
     }
   }
 
+  List<Peer> _mergedPeersWithRdp(List<Peer> basePeers) {
+    if (!isAndroid) return basePeers;
+    if (widget.peerTabIndex != PeerTabIndex.recent &&
+        widget.peerTabIndex != PeerTabIndex.fav) {
+      return basePeers;
+    }
+    final rdpProfiles = RdpManager.instance.savedProfiles;
+    if (rdpProfiles.isEmpty) return basePeers;
+    final rdpPeers = widget.peerTabIndex == PeerTabIndex.fav
+        ? rdpProfiles.where((p) => p.isFavorite).map((p) => p.toPeer()).toList()
+        : rdpProfiles.map((p) => p.toPeer()).toList();
+    if (rdpPeers.isEmpty) return basePeers;
+    return [...rdpPeers, ...basePeers];
+  }
+
   @override
   Widget build(BuildContext context) {
     // We should avoid too many rebuilds. MacOS(m1, 14.6.1) on Flutter 3.19.6.
@@ -185,38 +201,52 @@ class _PeersViewState extends State<_PeersView>
     return ChangeNotifierProvider<Peers>.value(
       value: widget.peers,
       child: Consumer<Peers>(builder: (context, peers, child) {
-        if (peers.peers.isEmpty) {
-          gFFI.peerTabModel.setCurrentTabCachedPeers([]);
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  Icons.sentiment_very_dissatisfied_rounded,
-                  color: Theme.of(context).tabBarTheme.labelColor,
-                  size: 40,
-                ).paddingOnly(bottom: 10),
-                Text(
-                  translate(
-                    _emptyMessages[widget.peers.loadEvent] ?? 'Empty',
-                  ),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
+        Widget buildContent() {
+          final merged = _mergedPeersWithRdp(peers.peers);
+          if (merged.isEmpty) {
+            gFFI.peerTabModel.setCurrentTabCachedPeers([]);
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.sentiment_very_dissatisfied_rounded,
                     color: Theme.of(context).tabBarTheme.labelColor,
+                    size: 40,
+                  ).paddingOnly(bottom: 10),
+                  Text(
+                    translate(
+                      _emptyMessages[widget.peers.loadEvent] ?? 'Empty',
+                    ),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Theme.of(context).tabBarTheme.labelColor,
+                    ),
                   ),
-                ),
-              ],
-            ),
-          );
-        } else {
-          return _buildPeersView(peers);
+                ],
+              ),
+            );
+          } else {
+            return _buildPeersView(peers, merged);
+          }
         }
+
+        if (!isAndroid) {
+          return buildContent();
+        }
+        return Obx(() {
+          // Subscribe to RDP profile additions/deletions/favorite toggles
+          RdpManager.instance.savedProfiles.length;
+          RdpManager.instance.peerRdpRevision.value;
+          return buildContent();
+        });
       }),
     );
   }
 
   onVisibilityChanged(VisibilityInfo info) {
     final peerId = _peerId((info.key as ValueKey).value);
+    if (RdpManager.isPureRdpPeerId(peerId)) return;
     if (info.visibleFraction > 0.00001) {
       _curPeers.add(peerId);
     } else {
@@ -228,7 +258,7 @@ class _PeersViewState extends State<_PeersView>
   String _cardId(String id) => widget.peers.name + id;
   String _peerId(String cardId) => cardId.replaceAll(widget.peers.name, '');
 
-  Widget _buildPeersView(Peers peers) {
+  Widget _buildPeersView(Peers peers, List<Peer> sourcePeers) {
     final updateEvent = peers.event;
     final body = ObxValue<RxList>((filters) {
       return FutureBuilder<List<Peer>>(
@@ -293,7 +323,9 @@ class _PeersViewState extends State<_PeersView>
 
             if (updateEvent == UpdateEvent.load) {
               _curPeers.clear();
-              _curPeers.addAll(peers.map((e) => e.id));
+              _curPeers.addAll(peers
+                  .where((e) => !RdpManager.isPureRdpPeerId(e.id))
+                  .map((e) => e.id));
               _queryOnlines(true);
             }
             return child;
@@ -303,7 +335,7 @@ class _PeersViewState extends State<_PeersView>
             );
           }
         },
-        future: matchPeers(filters[0].value, filters[1].value, peers.peers),
+        future: matchPeers(filters[0].value, filters[1].value, sourcePeers),
       );
     }, obslist);
 

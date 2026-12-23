@@ -2,13 +2,40 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart';
 import 'package:flutter_hbb/mobile/rdp/rdp_manager.dart';
 
-Future<void> connectAndroidRdp(BuildContext context, RdpProfile profile) async {
+Future<void> connectAndroidRdp(
+  BuildContext context,
+  RdpProfile profile, {
+  String? peerId,
+}) async {
+  var target = profile;
+  if (!target.hasCredentials) {
+    final res = await showRdpConfigDialog(
+      context,
+      initial: target,
+      showNameField: peerId == null,
+      title: peerId != null ? 'RDP 设置 ($peerId)' : 'RDP 设置',
+    );
+    if (res == null) return;
+    if (peerId != null) {
+      await RdpManager.instance.savePeerRdpProfile(peerId, res.profile);
+    } else {
+      await RdpManager.instance.saveProfile(res.profile);
+    }
+    if (!res.connectNow || !context.mounted) return;
+    target = res.profile;
+  }
+  await RdpManager.instance.saveLastConnectMeta(
+    mode: peerId != null ? 'dual' : 'rdp',
+    targetId: peerId ?? target.syntheticPeerId,
+    displayAddress: peerId ?? target.addressDisplay,
+  );
+  if (!context.mounted) return;
   await Navigator.push(
     context,
     MaterialPageRoute(
       builder: (BuildContext context) => RemotePage(
-        id: profile.displayTitle,
-        rdpProfile: profile,
+        id: target.displayTitle,
+        rdpProfile: target,
       ),
     ),
   );

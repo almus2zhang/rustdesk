@@ -162,6 +162,28 @@ class _PeerCardState extends State<_PeerCard>
               children: [
                 getPlatformImage(peer.platform, size: isPortrait ? 38 : 30)
                     .paddingAll(6),
+                if (isAndroid && RdpManager.isPureRdpPeerId(peer.id))
+                  Positioned(
+                    right: 2,
+                    bottom: 2,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 3, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.shade700,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                      child: const Text(
+                        'RDP',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 8,
+                          fontWeight: FontWeight.bold,
+                          height: 1.0,
+                        ),
+                      ),
+                    ),
+                  ),
                 if (_shouldBuildPasswordIcon(peer))
                   Positioned(
                     top: 1,
@@ -235,6 +257,50 @@ class _PeerCardState extends State<_PeerCard>
                     ],
                   ).marginOnly(top: 2),
                 ),
+                if (isAndroid && !RdpManager.isPureRdpPeerId(peer.id))
+                  Obx(() {
+                    RdpManager.instance.peerRdpRevision.value;
+                    if (!RdpManager.instance.hasPeerRdpConfig(peer.id)) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(5),
+                        onTap: () async {
+                          final profile = await RdpManager.instance
+                              .loadPeerRdpProfile(
+                            peer.id,
+                            defaultName: peer.alias.isNotEmpty
+                                ? peer.alias
+                                : peer.hostname,
+                          );
+                          if (context.mounted) {
+                            await connectAndroidRdp(context, profile,
+                                peerId: peer.id);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.blue.withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                                color: Colors.blue.shade600, width: 0.8),
+                          ),
+                          child: Text(
+                            'RDP',
+                            style: TextStyle(
+                              color: Colors.blue.shade700,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
                 isPortrait
                     ? checkBoxOrActionMorePortrait(peer)
                     : checkBoxOrActionMoreLandscape(peer, isTile: true),
@@ -519,23 +585,98 @@ abstract class BasePeerCard extends StatelessWidget {
     return _PeerCard(
       peer: peer,
       tab: tab,
-      connect: (BuildContext context, String id) =>
-          connectInPeerTab(context, peer, tab),
+      connect: (BuildContext context, String id) {
+        if (isAndroid && RdpManager.isPureRdpPeerId(id)) {
+          final profile = RdpManager.instance.findSavedProfileByPeerId(id);
+          if (profile != null) {
+            connectAndroidRdp(context, profile);
+          }
+          return;
+        }
+        if (isAndroid) {
+          RdpManager.instance.saveLastConnectMeta(
+            mode:
+                RdpManager.instance.hasPeerRdpConfig(id) ? 'dual' : 'rustdesk',
+            targetId: id,
+            displayAddress: id,
+          );
+        }
+        connectInPeerTab(context, peer, tab);
+      },
       popupMenuEntryBuilder: _buildPopupMenuEntry,
     );
   }
 
   Future<List<mod_menu.PopupMenuEntry<String>>> _buildPopupMenuEntry(
-          BuildContext context) async =>
-      (await _buildMenuItems(context))
-          .map((e) => e.build(
-              context,
-              const MenuConfig(
-                  commonColor: CustomPopupMenuTheme.commonColor,
-                  height: CustomPopupMenuTheme.height,
-                  dividerHeight: CustomPopupMenuTheme.dividerHeight)))
-          .expand((i) => i)
-          .toList();
+      BuildContext context) async {
+    if (isAndroid && RdpManager.isPureRdpPeerId(peer.id)) {
+      final profile = RdpManager.instance.findSavedProfileByPeerId(peer.id);
+      if (profile != null) {
+        final rdpItems = <MenuEntryBase<String>>[
+          MenuEntryButton<String>(
+            childBuilder: (TextStyle? style) => Text('RDP 设置', style: style),
+            proc: () async {
+              final res = await showRdpConfigDialog(
+                context,
+                initial: profile,
+                title: '编辑 RDP 主机',
+              );
+              if (res != null) {
+                await RdpManager.instance.saveProfile(res.profile);
+                if (res.connectNow && context.mounted) {
+                  await connectAndroidRdp(context, res.profile);
+                }
+              }
+            },
+            padding: menuPadding,
+            dismissOnClicked: true,
+          ),
+          MenuEntryButton<String>(
+            childBuilder: (TextStyle? style) => Text(
+              profile.isFavorite
+                  ? translate('Remove from favorites')
+                  : translate('Add to favorites'),
+              style: style,
+            ),
+            proc: () async {
+              await RdpManager.instance.toggleFavorite(profile.id);
+            },
+            padding: menuPadding,
+            dismissOnClicked: true,
+          ),
+          MenuEntryButton<String>(
+            childBuilder: (TextStyle? style) => Text(
+              translate('Remove'),
+              style: style?.copyWith(color: Colors.redAccent),
+            ),
+            proc: () async {
+              await RdpManager.instance.deleteProfile(profile.id);
+            },
+            padding: menuPadding,
+            dismissOnClicked: true,
+          ),
+        ];
+        return rdpItems
+            .map((e) => e.build(
+                context,
+                const MenuConfig(
+                    commonColor: CustomPopupMenuTheme.commonColor,
+                    height: CustomPopupMenuTheme.height,
+                    dividerHeight: CustomPopupMenuTheme.dividerHeight)))
+            .expand((i) => i)
+            .toList();
+      }
+    }
+    return (await _buildMenuItems(context))
+        .map((e) => e.build(
+            context,
+            const MenuConfig(
+                commonColor: CustomPopupMenuTheme.commonColor,
+                height: CustomPopupMenuTheme.height,
+                dividerHeight: CustomPopupMenuTheme.dividerHeight)))
+        .expand((i) => i)
+        .toList();
+  }
 
   @protected
   Future<List<MenuEntryBase<String>>> _buildMenuItems(BuildContext context);
@@ -639,9 +780,10 @@ abstract class BasePeerCard extends StatelessWidget {
           child: Row(
             children: [
               Text(
-                translate('RDP'),
+                isAndroid ? 'RDP 设置' : translate('RDP'),
                 style: style,
               ),
+              if (!isAndroid)
               Expanded(
                   child: Align(
                 alignment: Alignment.centerRight,
@@ -683,23 +825,22 @@ abstract class BasePeerCard extends StatelessWidget {
           )),
       proc: () async {
         if (isAndroid) {
-          var profile = await RdpManager.instance.loadPeerRdpProfile(id,
-              defaultName:
-                  peer.alias.isNotEmpty ? peer.alias : peer.hostname);
-          if (profile.host.isEmpty) {
-            final res = await showRdpConfigDialog(
-              context,
-              initial: profile,
-              showNameField: false,
-              title: 'RDP 设置 (${peer.id})',
-            );
-            if (res == null) return;
+          final initial = await RdpManager.instance.loadPeerRdpProfile(
+            id,
+            defaultName: peer.alias.isNotEmpty ? peer.alias : peer.hostname,
+          );
+          if (!context.mounted) return;
+          final res = await showRdpConfigDialog(
+            context,
+            initial: initial,
+            showNameField: false,
+            title: 'RDP 设置 (${peer.id})',
+          );
+          if (res != null) {
             await RdpManager.instance.savePeerRdpProfile(id, res.profile);
-            if (!res.connectNow) return;
-            profile = res.profile;
-          }
-          if (context.mounted) {
-            await connectAndroidRdp(context, profile);
+            if (res.connectNow && context.mounted) {
+              await connectAndroidRdp(context, res.profile, peerId: id);
+            }
           }
         } else {
           connectInPeerTab(context, peer, tab, isRDP: true);

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 class RdpScanCode {
@@ -31,6 +33,7 @@ class RdpProfile {
   final int graphicsMode;
   final bool ignoreCert;
   final bool nlaEnabled;
+  final bool isFavorite;
 
   const RdpProfile({
     required this.id,
@@ -50,11 +53,44 @@ class RdpProfile {
     this.graphicsMode = 0,
     this.ignoreCert = true,
     this.nlaEnabled = true,
+    this.isFavorite = false,
   });
 
   String get displayTitle => name.isNotEmpty
       ? name
       : (useDnsTxt ? '$host (TXT)' : '$host:$port');
+
+  String get addressDisplay {
+    if (useDnsTxt) return 'rdptxt://$host';
+    if (useAviTunnel) return 'rdpavi://$host:$port';
+    return port == 3389 ? host : '$host:$port';
+  }
+
+  bool get hasCredentials =>
+      host.trim().isNotEmpty &&
+      username.trim().isNotEmpty &&
+      password.isNotEmpty;
+
+  String get syntheticPeerId => '${RdpManager.pureRdpPeerPrefix}$id';
+
+  Peer toPeer() => Peer(
+        id: syntheticPeerId,
+        username: username,
+        hostname: useDnsTxt
+            ? 'DNS TXT: $host'
+            : (port == 3389 ? host : '$host:$port'),
+        alias: displayTitle,
+        platform: kPeerPlatformWindows,
+        tags: const [],
+        hash: '',
+        password: '',
+        forceAlwaysRelay: false,
+        rdpPort: '$port',
+        rdpUsername: username,
+        loginName: '',
+        device_group_name: '',
+        note: useAviTunnel ? 'AVI' : '',
+      );
 
   RdpProfile copyWith({
     String? id,
@@ -74,6 +110,7 @@ class RdpProfile {
     int? graphicsMode,
     bool? ignoreCert,
     bool? nlaEnabled,
+    bool? isFavorite,
   }) {
     return RdpProfile(
       id: id ?? this.id,
@@ -93,6 +130,7 @@ class RdpProfile {
       graphicsMode: graphicsMode ?? this.graphicsMode,
       ignoreCert: ignoreCert ?? this.ignoreCert,
       nlaEnabled: nlaEnabled ?? this.nlaEnabled,
+      isFavorite: isFavorite ?? this.isFavorite,
     );
   }
 
@@ -114,6 +152,7 @@ class RdpProfile {
         'graphicsMode': graphicsMode,
         'ignoreCert': ignoreCert,
         'nlaEnabled': nlaEnabled,
+        'isFavorite': isFavorite,
       };
 
   factory RdpProfile.fromJson(Map<String, dynamic> json) => RdpProfile(
@@ -146,6 +185,7 @@ class RdpProfile {
             : int.tryParse('${json['graphicsMode']}') ?? 0,
         ignoreCert: json['ignoreCert'] != false,
         nlaEnabled: json['nlaEnabled'] != false,
+        isFavorite: json['isFavorite'] == true,
       );
 
   (int, int) resolveTargetSize(int screenPhysW, int screenPhysH) {
@@ -196,6 +236,13 @@ class RdpManager {
 
   static const MethodChannel _channel = MethodChannel('rdp_channel');
   static const String _profilesLocalOptionKey = 'android_rdp_profiles_v1';
+  static const String _lastConnectMetaKey = 'android_last_connect_meta_v1';
+  static const String pureRdpPeerPrefix = 'rdp_profile:';
+
+  static bool isPureRdpPeerId(String id) => id.startsWith(pureRdpPeerPrefix);
+
+  final RxInt peerRdpRevision = 0.obs;
+  final RxInt lastConnectRevision = 0.obs;
 
   static const int stateDisconnected = 0;
   static const int stateConnecting = 1;
@@ -216,6 +263,7 @@ class RdpManager {
   final RxInt desktopWidth = 1920.obs;
   final RxInt desktopHeight = 1080.obs;
   final Rxn<RdpProfile> activeProfile = Rxn<RdpProfile>();
+  final RxString viewStyle = 'adaptive'.obs;
   final RxList<RdpProfile> savedProfiles = <RdpProfile>[].obs;
 
   // Cursor state pushed from native FreeRDP
@@ -253,11 +301,79 @@ class RdpManager {
       savedProfiles.insert(0, profile);
     }
     await _persistProfiles();
+    peerRdpRevision.value++;
   }
 
   Future<void> deleteProfile(String id) async {
     savedProfiles.removeWhere((p) => p.id == id);
     await _persistProfiles();
+    peerRdpRevision.value++;
+  }
+
+  Future<void> toggleFavorite(String id) async {
+    final idx = savedProfiles.indexWhere((p) => p.id == id);
+    if (idx < 0) return;
+    final p = savedProfiles[idx];
+    savedProfiles[idx] = p.copyWith(isFavorite: !p.isFavorite);
+    await _persistProfiles();
+    peerRdpRevision.value++;
+  }
+
+  RdpProfile? findSavedProfileByPeerId(String peerId) {
+    if (!isPureRdpPeerId(peerId)) return null;
+    final rawId = peerId.substring(pureRdpPeerPrefix.length);
+    for (final p in savedProfiles) {
+      if (p.id == rawId) return p;
+    }
+    return null;
+  }
+
+  RdpProfile? findSavedProfileByInput(String rawInput) {
+    final q = rawInput.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    for (final p in savedProfiles) {
+      if (p.addressDisplay.toLowerCase() == q ||
+          p.host.toLowerCase() == q ||
+          '${p.host}:${p.port}'.toLowerCase() == q ||
+          p.displayTitle.toLowerCase() == q) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  bool hasPeerRdpConfig(String peerId) {
+    if (peerId.trim().isEmpty || isPureRdpPeerId(peerId)) return false;
+    return bind.mainGetPeerOptionSync(id: peerId, key: 'rdp_host').trim().isNotEmpty;
+  }
+
+  Future<void> saveLastConnectMeta({
+    required String mode, // 'rdp' | 'rustdesk' | 'dual'
+    required String targetId,
+    required String displayAddress,
+  }) async {
+    final raw = jsonEncode({
+      'mode': mode,
+      'targetId': targetId,
+      'displayAddress': displayAddress,
+    });
+    await bind.mainSetLocalOption(key: _lastConnectMetaKey, value: raw);
+    lastConnectRevision.value++;
+  }
+
+  Future<Map<String, String>?> loadLastConnectMeta() async {
+    try {
+      final raw = await bind.mainGetLocalOption(key: _lastConnectMetaKey);
+      if (raw.isEmpty) return null;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return {
+        'mode': (map['mode'] ?? '').toString(),
+        'targetId': (map['targetId'] ?? '').toString(),
+        'displayAddress': (map['displayAddress'] ?? '').toString(),
+      };
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _persistProfiles() async {
@@ -320,6 +436,7 @@ class RdpManager {
     await bind.mainSetPeerOption(id: peerId, key: 'rdp_graphics_mode', value: '${p.graphicsMode}');
     await bind.mainSetPeerOption(
         id: peerId, key: 'rdp_ignore_cert', value: p.ignoreCert ? 'Y' : 'N');
+    peerRdpRevision.value++;
   }
 
   Future<bool> connect(

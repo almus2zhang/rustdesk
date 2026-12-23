@@ -52,13 +52,111 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   // https://github.com/flutter/flutter/issues/157244
   Iterable<Peer> _autocompleteOpts = [];
+  RdpProfile? _selectedPureRdpProfile;
+  Worker? _lastConnectWorker;
 
   _ConnectionPageState() {
     if (!isWeb) _uniLinksSubscription = listenUniLinks();
     _idController.addListener(() {
       _idEmpty.value = _idController.text.isEmpty;
+      if (mounted) setState(() {});
     });
     Get.put<IDTextEditingController>(_idController);
+  }
+
+  Future<void> _restoreLastConnectToInput() async {
+    if (!isAndroid) {
+      final lastRemoteId = await bind.mainGetLastRemoteId();
+      if (mounted && lastRemoteId != _idController.id) {
+        setState(() {
+          _idController.id = lastRemoteId;
+        });
+      }
+      return;
+    }
+    await RdpManager.instance.loadProfiles();
+    final meta = await RdpManager.instance.loadLastConnectMeta();
+    if (!mounted) return;
+    if (meta != null && (meta['displayAddress'] ?? '').isNotEmpty) {
+      final mode = meta['mode'] ?? '';
+      final targetId = meta['targetId'] ?? '';
+      final displayAddr = meta['displayAddress'] ?? '';
+      if (mode == 'rdp') {
+        final p = RdpManager.instance.findSavedProfileByPeerId(targetId) ??
+            RdpManager.instance.findSavedProfileByInput(displayAddr);
+        setState(() {
+          _selectedPureRdpProfile = p;
+          _idController.id = p?.addressDisplay ?? displayAddr;
+        });
+        return;
+      } else if (targetId.isNotEmpty) {
+        setState(() {
+          _selectedPureRdpProfile = null;
+          _idController.id = targetId;
+        });
+        return;
+      }
+    }
+    final lastRemoteId = await bind.mainGetLastRemoteId();
+    if (mounted && lastRemoteId != _idController.id) {
+      setState(() {
+        _selectedPureRdpProfile = null;
+        _idController.id = lastRemoteId;
+      });
+    }
+  }
+
+  /// Resolve address bar button state for Android:
+  /// returns (showRdpBtn, enableRustDeskArrow, matchedPureRdp, dualPeerId)
+  (bool, bool, RdpProfile?, String?) _resolveAddressBarMode() {
+    if (!isAndroid) return (false, true, null, null);
+    final raw = _idController.text.trim();
+    final lower = raw.toLowerCase();
+    final cleanId = _idController.id.trim();
+
+    // 1. Explicit RDP scheme prefix
+    if (lower.startsWith('rdp://') ||
+        lower.startsWith('rdptxt://') ||
+        lower.startsWith('rdpavi://')) {
+      final matched = _selectedPureRdpProfile ??
+          RdpManager.instance.findSavedProfileByInput(raw);
+      return (true, false, matched, null);
+    }
+
+    // 2. Explicitly selected pure-RDP profile still matching text
+    if (_selectedPureRdpProfile != null &&
+        (_selectedPureRdpProfile!.addressDisplay.toLowerCase() == lower ||
+            _selectedPureRdpProfile!.host.toLowerCase() == lower ||
+            _selectedPureRdpProfile!.displayTitle.toLowerCase() == lower)) {
+      return (true, false, _selectedPureRdpProfile, null);
+    }
+
+    // 3. Input matches a saved pure-RDP profile
+    final savedPure = RdpManager.instance.findSavedProfileByInput(raw);
+    if (savedPure != null) {
+      return (true, false, savedPure, null);
+    }
+
+    // 4. Input matches a RustDesk peer that also has RDP config (dual config)
+    if (cleanId.isNotEmpty && RdpManager.instance.hasPeerRdpConfig(cleanId)) {
+      return (true, true, null, cleanId);
+    }
+
+    // 5. Empty or brand-new IP/domain (contains '.' or ':') -> allow adding RDP or RustDesk
+    if (raw.isEmpty) {
+      return (true, true, null, null);
+    }
+    final isKnownRustDeskPeer = _allPeersLoader.peers.any((p) =>
+        p.id.replaceAll(' ', '') == cleanId.replaceAll(' ', ''));
+    if (isKnownRustDeskPeer) {
+      // Pure RustDesk peer in history -> hide RDP button
+      return (false, true, null, null);
+    }
+    if (raw.contains('.') || raw.contains(':')) {
+      return (true, true, null, null);
+    }
+    // Plain RustDesk ID without RDP config -> hide RDP button
+    return (false, true, null, null);
   }
 
   @override
@@ -67,16 +165,13 @@ class _ConnectionPageState extends State<ConnectionPage> {
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
     if (isAndroid) {
-      RdpManager.instance.loadProfiles();
+      _lastConnectWorker = ever<int>(RdpManager.instance.lastConnectRevision, (_) {
+        if (mounted) _restoreLastConnectToInput();
+      });
     }
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
-          setState(() {
-            _idController.id = lastRemoteId;
-          });
-        }
+        await _restoreLastConnectToInput();
       });
     }
     Get.put<TextEditingController>(_idEditingController);
@@ -153,7 +248,6 @@ class _ConnectionPageState extends State<ConnectionPage> {
             Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
           _buildDisclaimerBanner(),
           _buildRemoteIDTextField(),
-          if (isAndroid) _buildRdpProfilesSection(),
         ])),
         SliverFillRemaining(
           hasScrollBody: true,
@@ -166,25 +260,40 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Callback for the connect button.
   /// Connects to the selected peer.
   void onConnect() {
-    final rawText = _idEditingController.text.trim();
-    if (isAndroid) {
-      final lower = rawText.toLowerCase();
-      if (lower.startsWith('rdpavi://')) {
-        _openRdpFromInput(rawText.substring(9),
-            forceDnsTxt: false, forceAvi: true);
-        return;
-      }
-      if (lower.startsWith('rdptxt://')) {
-        _openRdpFromInput(rawText.substring(9), forceDnsTxt: true);
-        return;
-      }
-      if (lower.startsWith('rdp://')) {
-        _openRdpFromInput(rawText.substring(6), forceDnsTxt: false);
-        return;
-      }
-    }
+    final (_, enableArrow, _, _) = _resolveAddressBarMode();
+    if (!enableArrow) return;
     var id = _idController.id;
+    if (isAndroid && id.trim().isNotEmpty) {
+      RdpManager.instance.saveLastConnectMeta(
+        mode: RdpManager.instance.hasPeerRdpConfig(id) ? 'dual' : 'rustdesk',
+        targetId: id,
+        displayAddress: id,
+      );
+    }
     connect(context, id);
+  }
+
+  Future<void> _onRdpAddressBarPressed() async {
+    final (_, _, matchedPure, dualPeerId) = _resolveAddressBarMode();
+    if (matchedPure != null) {
+      await connectAndroidRdp(context, matchedPure);
+      return;
+    }
+    if (dualPeerId != null) {
+      final peer = _allPeersLoader.peers
+          .firstWhereOrNull((p) => p.id == dualPeerId);
+      final profile = await RdpManager.instance.loadPeerRdpProfile(
+        dualPeerId,
+        defaultName: peer != null && peer.alias.isNotEmpty
+            ? peer.alias
+            : (peer?.hostname ?? dualPeerId),
+      );
+      if (mounted) {
+        await connectAndroidRdp(context, profile, peerId: dualPeerId);
+      }
+      return;
+    }
+    await _openRdpFromInput(_idEditingController.text);
   }
 
   Future<void> _openRdpFromInput(String rawInput,
@@ -432,7 +541,16 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         }
                         String textToFind = textEditingValue.text.toLowerCase();
 
-                        _autocompleteOpts = _allPeersLoader.peers
+                        final rdpPeers = isAndroid
+                            ? RdpManager.instance.savedProfiles
+                                .map((p) => p.toPeer())
+                                .toList()
+                            : const <Peer>[];
+                        final allCandidates = [
+                          ...rdpPeers,
+                          ..._allPeersLoader.peers,
+                        ];
+                        _autocompleteOpts = allCandidates
                             .where((peer) =>
                                 peer.id.toLowerCase().contains(textToFind) ||
                                 peer.username
@@ -463,6 +581,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         keyboardType: TextInputType.visiblePassword,
                         // keyboardType: TextInputType.number,
                         onChanged: (String text) {
+                          _selectedPureRdpProfile = null;
                           _idController.id = text;
                         },
                         style: const TextStyle(
@@ -495,7 +614,15 @@ class _ConnectionPageState extends State<ConnectionPage> {
                     },
                     onSelected: (option) {
                       setState(() {
-                        _idController.id = option.id;
+                        if (isAndroid && RdpManager.isPureRdpPeerId(option.id)) {
+                          final p = RdpManager.instance
+                              .findSavedProfileByPeerId(option.id);
+                          _selectedPureRdpProfile = p;
+                          _idController.id = p?.addressDisplay ?? option.hostname;
+                        } else {
+                          _selectedPureRdpProfile = null;
+                          _idController.id = option.id;
+                        }
                         FocusScope.of(context).unfocus();
                       });
                     },
@@ -564,44 +691,72 @@ class _ConnectionPageState extends State<ConnectionPage> {
                     child: IconButton(
                         onPressed: () {
                           setState(() {
+                            _selectedPureRdpProfile = null;
                             _idController.clear();
                           });
                         },
                         icon: Icon(Icons.clear, color: MyTheme.darkGray)),
                   )),
               if (isAndroid)
-                Padding(
-                  padding: const EdgeInsets.only(right: 2),
-                  child: TextButton(
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(44, 40),
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      backgroundColor: Colors.blue.withOpacity(0.12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                Obx(() {
+                  // Subscribe to RDP config changes
+                  RdpManager.instance.peerRdpRevision.value;
+                  RdpManager.instance.savedProfiles.length;
+                  final (showRdp, enableArrow, _, _) = _resolveAddressBarMode();
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (showRdp)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 2),
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(44, 40),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              backgroundColor: Colors.blue.withOpacity(0.14),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed: _onRdpAddressBarPressed,
+                            child: Text(
+                              'RDP',
+                              style: TextStyle(
+                                color: Colors.blue.shade700,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                        ),
+                      SizedBox(
+                        width: 60,
+                        height: 60,
+                        child: IconButton(
+                          icon: Icon(
+                            Icons.arrow_forward,
+                            color: enableArrow
+                                ? MyTheme.darkGray
+                                : MyTheme.darkGray.withOpacity(0.28),
+                            size: 45,
+                          ),
+                          onPressed: enableArrow ? onConnect : null,
+                        ),
                       ),
-                    ),
-                    onPressed: () =>
-                        _openRdpFromInput(_idEditingController.text),
-                    child: Text(
-                      'RDP',
-                      style: TextStyle(
-                        color: Colors.blue.shade700,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                    ),
+                    ],
+                  );
+                })
+              else
+                SizedBox(
+                  width: 60,
+                  height: 60,
+                  child: IconButton(
+                    icon: const Icon(Icons.arrow_forward,
+                        color: MyTheme.darkGray, size: 45),
+                    onPressed: onConnect,
                   ),
                 ),
-              SizedBox(
-                width: 60,
-                height: 60,
-                child: IconButton(
-                  icon: const Icon(Icons.arrow_forward,
-                      color: MyTheme.darkGray, size: 45),
-                  onPressed: onConnect,
-                ),
-              ),
             ],
           ),
         ),
@@ -620,6 +775,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   @override
   void dispose() {
+    _lastConnectWorker?.dispose();
     _uniLinksSubscription?.cancel();
     _idController.dispose();
     _idFocusNode.removeListener(onFocusChanged);

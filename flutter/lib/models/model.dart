@@ -2948,7 +2948,7 @@ class CanvasModel with ChangeNotifier {
   updateViewStyle(
       {bool force = false, refreshMousePos = true, notify = true}) async {
     final style = RdpManager.instance.isActive.value
-        ? kRemoteViewStyleAdaptive
+        ? RdpManager.instance.viewStyle.value
         : await bind.sessionGetViewStyle(sessionId: sessionId);
     if (style == null) {
       return;

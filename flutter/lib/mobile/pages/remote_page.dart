@@ -93,6 +93,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool get isRdp => widget.rdpProfile != null;
   Worker? _rdpStateWorker;
   Timer? _rdpResizeTimer;
+  bool _rdpAviRetried = false;
 
   void _applyRdpDisplaySize(int w, int h) {
     if (!mounted || w <= 0 || h <= 0) return;
@@ -143,10 +144,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         gFFI.dialogManager.dismissAll();
         _applyRdpDisplaySize(rdp.desktopWidth.value, rdp.desktopHeight.value);
       } else if (st == RdpManager.stateError) {
-        gFFI.dialogManager.dismissAll();
         final msg = rdp.statusMessage.value.isNotEmpty
             ? rdp.statusMessage.value
             : 'RDP 连接失败';
+        if (profile.useAviTunnel &&
+            !_rdpAviRetried &&
+            (msg.contains('0x0002000D') || msg.contains('TRANSPORT_FAILED'))) {
+          _rdpAviRetried = true;
+          rdp.connectionState.value = RdpManager.stateConnecting;
+          rdp.statusMessage.value = 'Windows 会话切换中，正在自动重连 AVI 通道...';
+          Future.delayed(const Duration(milliseconds: 1600), () {
+            if (mounted) {
+              _startRdpSession();
+            }
+          });
+          return;
+        }
+        gFFI.dialogManager.dismissAll();
         showToast(msg);
       }
     });
@@ -1674,23 +1688,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           resizeToAvoidBottomInset: isAndroid ? false : true,
           floatingActionButtonLocation: null,
           floatingActionButton: null,
-          bottomNavigationBar: Obx(() => Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  !isRdp &&
-                          gFFI.ffiModel.pi.isSet.isTrue &&
-                          gFFI.ffiModel.waitForFirstImage.isTrue
-                      ? emptyOverlay(MyTheme.canvasColor)
-                      : () {
-                          gFFI.ffiModel.tryShowAndroidActionsOverlay();
-                          return const Offstage();
-                        }(),
-                  _showGestureHelp ? getGestureHelp() : const Offstage(),
-                  !isRdp && gFFI.ffiModel.pi.isSet.isFalse
-                      ? emptyOverlay(MyTheme.canvasColor)
-                      : const Offstage(),
-                ],
-              )),
+          bottomNavigationBar: isRdp
+              ? null
+              : Obx(() => Stack(
+                    alignment: Alignment.bottomCenter,
+                    children: [
+                      gFFI.ffiModel.pi.isSet.isTrue &&
+                              gFFI.ffiModel.waitForFirstImage.isTrue
+                          ? emptyOverlay(MyTheme.canvasColor)
+                          : () {
+                              gFFI.ffiModel.tryShowAndroidActionsOverlay();
+                              return const Offstage();
+                            }(),
+                      _showGestureHelp ? getGestureHelp() : const Offstage(),
+                      gFFI.ffiModel.pi.isSet.isFalse
+                          ? emptyOverlay(MyTheme.canvasColor)
+                          : const Offstage(),
+                    ],
+                  )),
           body: Obx(
             () => getRawPointerAndKeyBody(Overlay(
               initialEntries: [
@@ -1868,7 +1883,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               },
             )),
       // 4.1 Remote Microphone toggle
-      if (!isWeb)
+      if (!isWeb && !isRdp)
         Obx(() {
           final status = gFFI.chatModel.voiceCallStatus.value;
           final active = status == VoiceCallStatus.connected;
@@ -2028,6 +2043,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           },
         ),
       // 7. File transfer status (both incoming from peer and outgoing get-from-client transfers)
+      if (!isRdp)
       Obx(() {
         final allTransferJobs = gFFI.fileModel.jobController.jobTable
             .where((j) =>
@@ -6206,8 +6222,65 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final size = MediaQuery.of(context).size;
     final x = 120.0;
     final y = size.height;
-    final mobileActionMenus = _getMobileActionMenus();
-    final menus = toolbarControls(context, id, gFFI);
+    final mobileActionMenus = isRdp ? <TTextMenu>[] : _getMobileActionMenus();
+    final menus = isRdp
+        ? <TTextMenu>[
+            TTextMenu(
+              child: Text(localeName.startsWith('zh') ? '重置画布缩放' : 'Reset Canvas'),
+              trailingIcon: Icon(Icons.fit_screen, color: MyTheme.accent),
+              onPressed: () {
+                RdpManager.instance.viewStyle.value = kRemoteViewStyleAdaptive;
+                gFFI.canvasModel.updateViewStyle(force: true);
+              },
+            ),
+            TTextMenu(
+              child: Text('Ctrl + Alt + Del'),
+              trailingIcon: Icon(Icons.security, color: MyTheme.accent),
+              onPressed: () {
+                final rdp = RdpManager.instance;
+                rdp.sendVkKey('VK_CONTROL', down: true, press: false);
+                rdp.sendVkKey('VK_MENU', down: true, press: false);
+                rdp.sendVkKey('VK_DELETE', down: true, press: true);
+                rdp.sendVkKey('VK_MENU', down: false, press: false);
+                rdp.sendVkKey('VK_CONTROL', down: false, press: false);
+              },
+            ),
+            TTextMenu(
+              child: Text(localeName.startsWith('zh') ? '锁定远端屏幕 (Win+L)' : 'Lock Screen (Win+L)'),
+              trailingIcon: Icon(Icons.lock_outline, color: MyTheme.accent),
+              onPressed: () {
+                final rdp = RdpManager.instance;
+                rdp.sendVkKey('VK_LWIN', down: true, press: false);
+                rdp.sendVkKey('L', down: true, press: true);
+                rdp.sendVkKey('VK_LWIN', down: false, press: false);
+              },
+            ),
+            TTextMenu(
+              child: Text(localeName.startsWith('zh') ? '任务管理器 (Ctrl+Shift+Esc)' : 'Task Manager'),
+              trailingIcon: Icon(Icons.monitor_heart_outlined, color: MyTheme.accent),
+              onPressed: () {
+                final rdp = RdpManager.instance;
+                rdp.sendVkKey('VK_CONTROL', down: true, press: false);
+                rdp.sendVkKey('VK_SHIFT', down: true, press: false);
+                rdp.sendVkKey('VK_ESCAPE', down: true, press: true);
+                rdp.sendVkKey('VK_SHIFT', down: false, press: false);
+                rdp.sendVkKey('VK_CONTROL', down: false, press: false);
+              },
+            ),
+            TTextMenu(
+              child: Text(localeName.startsWith('zh') ? '同步剪贴板到远端' : 'Sync Clipboard'),
+              trailingIcon: Icon(Icons.content_paste, color: MyTheme.accent),
+              onPressed: () async {
+                final data = await Clipboard.getData(Clipboard.kTextPlain);
+                final text = data?.text ?? '';
+                if (text.isNotEmpty) {
+                  RdpManager.instance.sendClipboardText(text);
+                  showToast(localeName.startsWith('zh') ? '已发送剪贴板到远端' : 'Clipboard synced');
+                }
+              },
+            ),
+          ]
+        : toolbarControls(context, id, gFFI);
     final quickMenus = <TTextMenu>[
       if (isAndroid && !isWebDesktop && !gFFI.ffiModel.viewOnly && gFFI.ffiModel.keyboard)
         TTextMenu(
@@ -6238,7 +6311,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           onPressed: () => setState(() => _showGestureHelp = !_showGestureHelp),
         ),
     ];
-    final chatMenus = !isWeb
+    final chatMenus = (!isWeb && !isRdp)
         ? [
             TTextMenu(
               child: Text(translate('Chat')),
@@ -7363,13 +7436,18 @@ void showOptions(
   }
 
   dialogManager.show((setState, close, context) {
+    final isRdpActive = RdpManager.instance.isActive.value;
     final resolution = getResolutionMenu(context, gFFI, id);
-    final phonePortraitMenu =
-        getPhonePortraitVirtualDisplayMenu(context, gFFI, id);
-    final virtualDisplayMenu = getVirtualDisplayMenu(gFFI, id);
+    final phonePortraitMenu = isRdpActive
+        ? null
+        : getPhonePortraitVirtualDisplayMenu(context, gFFI, id);
+    final virtualDisplayMenu =
+        isRdpActive ? null : getVirtualDisplayMenu(gFFI, id);
 
-    var viewStyle =
-        (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
+    var viewStyle = (isRdpActive
+            ? RdpManager.instance.viewStyle.value
+            : (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : ''))
+        .obs;
     var imageQuality =
         (imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '')
             .obs;
@@ -7462,10 +7540,16 @@ void showOptions(
                   text: translate('Original'),
                   selected: viewStyle.value == kRemoteViewStyleOriginal,
                   onTap: () {
+                    viewStyle.value = kRemoteViewStyleOriginal;
+                    if (isRdpActive) {
+                      RdpManager.instance.viewStyle.value =
+                          kRemoteViewStyleOriginal;
+                      gFFI.canvasModel.updateViewStyle(force: true);
+                      return;
+                    }
                     final r =
                         findRadio(viewStyleRadios, kRemoteViewStyleOriginal);
                     r?.onChanged?.call(kRemoteViewStyleOriginal);
-                    viewStyle.value = kRemoteViewStyleOriginal;
                     bind.mainSetPeerOptionSync(
                         id: id,
                         key: 'view_style',
@@ -7479,10 +7563,16 @@ void showOptions(
                   text: translate('Adaptive'),
                   selected: viewStyle.value == kRemoteViewStyleAdaptive,
                   onTap: () {
+                    viewStyle.value = kRemoteViewStyleAdaptive;
+                    if (isRdpActive) {
+                      RdpManager.instance.viewStyle.value =
+                          kRemoteViewStyleAdaptive;
+                      gFFI.canvasModel.updateViewStyle(force: true);
+                      return;
+                    }
                     final r =
                         findRadio(viewStyleRadios, kRemoteViewStyleAdaptive);
                     r?.onChanged?.call(kRemoteViewStyleAdaptive);
-                    viewStyle.value = kRemoteViewStyleAdaptive;
                     bind.mainSetPeerOptionSync(
                         id: id,
                         key: 'view_style',
@@ -7490,23 +7580,25 @@ void showOptions(
                   },
                 ),
               ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: buildSegmentButton(
-                  text: translate('Custom'),
-                  selected: viewStyle.value == kRemoteViewStyleCustom,
-                  onTap: () {
-                    final r =
-                        findRadio(viewStyleRadios, kRemoteViewStyleCustom);
-                    r?.onChanged?.call(kRemoteViewStyleCustom);
-                    viewStyle.value = kRemoteViewStyleCustom;
-                    bind.mainSetPeerOptionSync(
-                        id: id,
-                        key: 'view_style',
-                        value: kRemoteViewStyleCustom);
-                  },
+              if (!isRdpActive) ...[
+                const SizedBox(width: 6),
+                Expanded(
+                  child: buildSegmentButton(
+                    text: translate('Custom'),
+                    selected: viewStyle.value == kRemoteViewStyleCustom,
+                    onTap: () {
+                      final r =
+                          findRadio(viewStyleRadios, kRemoteViewStyleCustom);
+                      r?.onChanged?.call(kRemoteViewStyleCustom);
+                      viewStyle.value = kRemoteViewStyleCustom;
+                      bind.mainSetPeerOptionSync(
+                          id: id,
+                          key: 'view_style',
+                          value: kRemoteViewStyleCustom);
+                    },
+                  ),
                 ),
-              ),
+              ],
             ],
           )),
       Obx(() => viewStyle.value == kRemoteViewStyleCustom
@@ -8064,20 +8156,24 @@ void showOptions(
         children: [
           ...displays,
           ...scaleButtons,
-          const SizedBox(height: 4),
-          ...qualityButtons,
-          const SizedBox(height: 4),
-          ...fpsButtons,
-          const SizedBox(height: 4),
-          ...colorModeButtons,
-          const SizedBox(height: 4),
-          ...codecButtons,
+          if (!isRdpActive) ...[
+            const SizedBox(height: 4),
+            ...qualityButtons,
+            const SizedBox(height: 4),
+            ...fpsButtons,
+            const SizedBox(height: 4),
+            ...colorModeButtons,
+            const SizedBox(height: 4),
+            ...codecButtons,
+          ],
           const SizedBox(height: 4),
           ...resolutionButtons,
-          const SizedBox(height: 4),
-          ...orientationButtons,
-          const SizedBox(height: 4),
-          ...appModeButtons,
+          if (!isRdpActive) ...[
+            const SizedBox(height: 4),
+            ...orientationButtons,
+            const SizedBox(height: 4),
+            ...appModeButtons,
+          ],
           const SizedBox(height: 4),
           ...keyboardLayoutButtons,
           if (isAndroid)
@@ -8424,9 +8520,11 @@ void showOptions(
                 ),
               );
             }),
-          const Divider(color: MyTheme.border),
-          ...toggles,
-          privacyModeWidget,
+          if (!isRdpActive) ...[
+            const Divider(color: MyTheme.border),
+            ...toggles,
+            privacyModeWidget,
+          ],
         ],
       ),
     );
