@@ -1137,7 +1137,7 @@ jobs:
         with:
           path: |
             flutter/android/app/src/main/cpp/third_party/freerdp
-          key: freerdp-3.9.0-openssl-3.3.2-shared-arm64-${{ env.NDK_VERSION }}-v2
+          key: freerdp-3.9.0-openssl-3.3.2-arm64-${{ env.NDK_VERSION }}-v1
 
       - name: Build FreeRDP Android (arm64-v8a)
         if: matrix.job.target == 'aarch64-linux-android'
