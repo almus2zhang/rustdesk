@@ -614,6 +614,15 @@ async fn handle_http_conn(
         let first_seq: u64 = parse_query_param(query, "seq")
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
+        let rdp_target_port: Option<u16> = if parse_query_param(query, "target") == Some("rdp") {
+            Some(
+                parse_query_param(query, "rdp_port")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(3389),
+            )
+        } else {
+            None
+        };
         let mut content_length: usize = 0;
         for line in lines {
             if let Some((k, v)) = line.split_once(':') {
@@ -630,6 +639,7 @@ async fn handle_http_conn(
             first_seq,
             buf[header_end..].to_vec(),
             content_length,
+            rdp_target_port,
         )
         .await;
     }
@@ -890,6 +900,7 @@ async fn handle_tunnel_up_keepalive(
     first_seq: u64,
     first_buf: Vec<u8>,
     first_content_len: usize,
+    rdp_target_port: Option<u16>,
 ) -> std::io::Result<()> {
     if sid.len() < 8 || sid.len() > 64 {
         return send_http_response(&mut up_stream, "400 Bad Request", "text/plain", b"Bad sid")
@@ -974,6 +985,56 @@ async fn handle_tunnel_up_keepalive(
         )
         .await;
     });
+
+    if let Some(rdp_port) = rdp_target_port {
+        let target_addr = format!("127.0.0.1:{}", rdp_port);
+        match TcpStream::connect(&target_addr).await {
+            Ok(rdp_stream) => {
+                let _ = rdp_stream.set_nodelay(true);
+                log::info!(
+                    "AVI HTTP RDP tunnel established for {} -> {} (sid={})",
+                    peer,
+                    target_addr,
+                    sid
+                );
+                let (mut rdp_read, mut rdp_write) = rdp_stream.into_split();
+                let mut rx_in = rx_in;
+                let tx_in_task = tokio::spawn(async move {
+                    while let Some(chunk) = rx_in.recv().await {
+                        if rdp_write.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = rdp_write.shutdown().await;
+                });
+                let mut rdp_buf = vec![0u8; 32768];
+                loop {
+                    match rdp_read.read(&mut rdp_buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx_out.send(rdp_buf[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                tx_in_task.abort();
+                drop(tx_out);
+                log::info!("AVI HTTP RDP tunnel closed for {} (sid={})", peer, sid);
+            }
+            Err(e) => {
+                log::warn!(
+                    "AVI HTTP RDP tunnel failed to connect {} (sid={}): {}",
+                    target_addr,
+                    sid,
+                    e
+                );
+                drop(tx_out);
+            }
+        }
+        TUNNEL_ACTIVE.lock().unwrap().remove(&sid);
+        return Ok(());
+    }
 
     let channel_stream = crate::common::AviChannelStream::new(Vec::new(), rx_in, tx_out);
     let rustdesk_stream =

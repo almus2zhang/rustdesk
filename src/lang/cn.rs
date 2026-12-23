@@ -211,6 +211,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enter your password", "输入密码"),
         ("Logging in...", "正在登录..."),
         ("Enable RDP session sharing", "允许 RDP 会话共享"),
+        ("Auto return to console after RDP disconnect", "RDP 断开后自动切回控制台（免重新登录）"),
         ("Auto Login", "自动登录（设置断开后锁定才有效）"),
         ("Enable direct IP access", "允许 IP 直接访问"),
         ("Rename", "重命名"),

@@ -14,6 +14,8 @@ import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
+import '../../mobile/rdp/rdp_dialogs.dart';
+import '../../mobile/rdp/rdp_manager.dart';
 import 'dart:math' as math;
 
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
@@ -648,18 +650,60 @@ abstract class BasePeerCard extends StatelessWidget {
                     child: IconButton(
                       icon: const Icon(Icons.edit),
                       padding: EdgeInsets.zero,
-                      onPressed: () {
+                      onPressed: () async {
                         if (Navigator.canPop(context)) {
                           Navigator.pop(context);
                         }
-                        _rdpDialog(id);
+                        if (isAndroid) {
+                          final initial = await RdpManager.instance
+                              .loadPeerRdpProfile(id,
+                                  defaultName: peer.alias.isNotEmpty
+                                      ? peer.alias
+                                      : peer.hostname);
+                          final res = await showRdpConfigDialog(
+                            context,
+                            initial: initial,
+                            showNameField: false,
+                            title: 'RDP 设置 (${peer.id})',
+                          );
+                          if (res != null) {
+                            await RdpManager.instance
+                                .savePeerRdpProfile(id, res.profile);
+                            if (res.connectNow && context.mounted) {
+                              await connectAndroidRdp(context, res.profile);
+                            }
+                          }
+                        } else {
+                          _rdpDialog(id);
+                        }
                       },
                     )),
               ))
             ],
           )),
-      proc: () {
-        connectInPeerTab(context, peer, tab, isRDP: true);
+      proc: () async {
+        if (isAndroid) {
+          var profile = await RdpManager.instance.loadPeerRdpProfile(id,
+              defaultName:
+                  peer.alias.isNotEmpty ? peer.alias : peer.hostname);
+          if (profile.host.isEmpty) {
+            final res = await showRdpConfigDialog(
+              context,
+              initial: profile,
+              showNameField: false,
+              title: 'RDP 设置 (${peer.id})',
+            );
+            if (res == null) return;
+            await RdpManager.instance.savePeerRdpProfile(id, res.profile);
+            if (!res.connectNow) return;
+            profile = res.profile;
+          }
+          if (context.mounted) {
+            await connectAndroidRdp(context, profile);
+          }
+        } else {
+          connectInPeerTab(context, peer, tab, isRDP: true);
+        }
       },
       padding: menuPadding,
       dismissOnClicked: true,
@@ -1023,7 +1067,8 @@ class RecentPeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if (isWindows && peer.platform == kPeerPlatformWindows) {
+    if ((isWindows || isAndroid) &&
+        (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
     if (isWindows) {
@@ -1106,7 +1151,8 @@ class FavoritePeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if (isWindows && peer.platform == kPeerPlatformWindows) {
+    if ((isWindows || isAndroid) &&
+        (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
     if (isWindows) {
@@ -1215,7 +1261,8 @@ class DiscoveredPeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if (isWindows && peer.platform == kPeerPlatformWindows) {
+    if ((isWindows || isAndroid) &&
+        (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
     menuItems.add(_wolAction(peer.id));
@@ -1292,7 +1339,8 @@ class AddressBookPeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if (isWindows && peer.platform == kPeerPlatformWindows) {
+    if ((isWindows || isAndroid) &&
+        (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
     if (isWindows) {
@@ -1469,7 +1517,8 @@ class MyGroupPeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if (isWindows && peer.platform == kPeerPlatformWindows) {
+    if ((isWindows || isAndroid) &&
+        (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
     if (isWindows) {

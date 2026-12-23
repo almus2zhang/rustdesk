@@ -54,6 +54,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.MotionEvent
+import com.carriez.flutter_hbb.rdp.RdpPlatformController
 import kotlin.concurrent.thread
 
 
@@ -90,6 +91,7 @@ class MainActivity : FlutterActivity() {
 
     private var pureSurfaceView: SurfaceView? = null
     private var pureExitButton: ImageButton? = null
+    private var rdpController: RdpPlatformController? = null
 
     private fun findFlutterView(view: View): View? {
         if (view.javaClass.name.contains("FlutterView")) return view
@@ -235,6 +237,8 @@ class MainActivity : FlutterActivity() {
             channelTag
         )
         initFlutterChannel(flutterMethodChannel!!)
+        rdpController?.dispose()
+        rdpController = RdpPlatformController(this, flutterEngine)
         pendingUsbAttachMap?.let {
             val map = it
             pendingUsbAttachMap = null
@@ -496,6 +500,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         Log.e(logTag, "onDestroy")
+        rdpController?.dispose()
+        rdpController = null
         hidePureDisplaySurface()
         aoaProxyServer?.stop()
         aoaProxyServer = null

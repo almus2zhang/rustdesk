@@ -30,6 +30,7 @@ import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../utils/image.dart';
+import '../rdp/rdp_manager.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 
@@ -69,7 +70,8 @@ class RemotePage extends StatefulWidget {
       this.forceRelay,
       this.isUsbDisplay = false,
       this.isSecondaryDisplay = false,
-      this.isMobileMode = false})
+      this.isMobileMode = false,
+      this.rdpProfile})
       : super(key: key);
 
   final String id;
@@ -79,6 +81,7 @@ class RemotePage extends StatefulWidget {
   final bool isUsbDisplay;
   final bool isSecondaryDisplay;
   final bool isMobileMode;
+  final RdpProfile? rdpProfile;
 
   @override
   State<RemotePage> createState() => _RemotePageState(id);
@@ -87,6 +90,82 @@ class RemotePage extends StatefulWidget {
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool get isSecondary =>
       widget.isUsbDisplay || widget.isSecondaryDisplay || widget.isMobileMode;
+  bool get isRdp => widget.rdpProfile != null;
+  Worker? _rdpStateWorker;
+  Timer? _rdpResizeTimer;
+
+  void _applyRdpDisplaySize(int w, int h) {
+    if (!mounted || w <= 0 || h <= 0) return;
+    final d = Display()
+      ..x = 0
+      ..y = 0
+      ..width = w
+      ..height = h
+      ..originalWidth = w
+      ..originalHeight = h
+      ..cursorEmbedded = false;
+    gFFI.ffiModel.pi.displays.value = [d];
+    gFFI.ffiModel.pi.displaysCount.value = 1;
+    gFFI.ffiModel.pi.currentDisplay = 0;
+    gFFI.ffiModel.pi.platform = kPeerPlatformWindows;
+    gFFI.ffiModel.pi.isSet.value = true;
+    gFFI.ffiModel.permissions['keyboard'] = true;
+    gFFI.canvasModel.updateViewStyle();
+  }
+
+  Future<void> _startRdpSession() async {
+    final profile = widget.rdpProfile;
+    if (profile == null || !mounted) return;
+    final view = View.of(context);
+    final physSize = view.physicalSize;
+    final physW = physSize.width.round().clamp(640, 4096);
+    final physH = physSize.height.round().clamp(480, 2560);
+
+    final rdp = RdpManager.instance;
+    rdp.onDesktopResizedCallback = (w, h) {
+      _applyRdpDisplaySize(w, h);
+    };
+    rdp.onPointerPositionCallback = (x, y) {
+      if (!mounted) return;
+      gFFI.cursorModel.updateCursorPosition({'x': '$x', 'y': '$y'}, widget.id);
+    };
+    rdp.onPointerUpdatedCallback = (mode, w, h, hotX, hotY, rgba) {
+      if (!mounted) return;
+      if (mode == 0 && w > 0 && h > 0 && rgba != null) {
+        // Heuristic: narrow/tall cursor or centered hotspot typical of I-beam text cursor
+        final isIbeam = (w <= 20 && h >= 14 && (hotX - w ~/ 2).abs() <= 4 && (hotY - h ~/ 2).abs() <= 4);
+        if (gFFI.cursorModel.isTextCursor.value != isIbeam) {
+          gFFI.cursorModel.isTextCursor.value = isIbeam;
+        }
+      } else if (mode != 0 && gFFI.cursorModel.isTextCursor.value) {
+        gFFI.cursorModel.isTextCursor.value = false;
+      }
+    };
+
+    _rdpStateWorker?.dispose();
+    _rdpStateWorker = ever<int>(rdp.connectionState, (st) {
+      if (!mounted) return;
+      if (st == RdpManager.stateConnected) {
+        gFFI.dialogManager.dismissAll();
+        _applyRdpDisplaySize(rdp.desktopWidth.value, rdp.desktopHeight.value);
+      } else if (st == RdpManager.stateError) {
+        gFFI.dialogManager.dismissAll();
+        final msg = rdp.statusMessage.value.isNotEmpty
+            ? rdp.statusMessage.value
+            : 'RDP 连接失败';
+        showToast(msg);
+      }
+    });
+
+    final ok = await rdp.connect(
+      profile,
+      screenPhysW: physW,
+      screenPhysH: physH,
+    );
+    if (ok && mounted) {
+      _applyRdpDisplaySize(rdp.desktopWidth.value, rdp.desktopHeight.value);
+    }
+  }
 
   void _sendPhysicalResolutionToServer(
       {bool forcePhysical = false, String? forcedOrientation}) {
@@ -102,6 +181,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
+    if (isRdp && widget.rdpProfile?.resolutionMode == 'auto') {
+      _rdpResizeTimer?.cancel();
+      _rdpResizeTimer = Timer(const Duration(milliseconds: 350), () {
+        if (!mounted || !RdpManager.instance.isActive.value) return;
+        final phys = View.of(context).physicalSize;
+        final w = phys.width.round().clamp(640, 4096);
+        final h = phys.height.round().clamp(480, 2560);
+        if ((w - RdpManager.instance.desktopWidth.value).abs() > 8 ||
+            (h - RdpManager.instance.desktopHeight.value).abs() > 8) {
+          RdpManager.instance.updateResolution(w, h);
+        }
+      });
+    }
     if (isSecondary) {
       final orientation = MediaQuery.maybeOf(context)?.orientation;
       if (orientation != null && orientation != _currentOrientation) {
@@ -1005,18 +1097,23 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _showOpenBubble(path.toString());
     });
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
-    gFFI.start(
-      widget.id,
-      password: widget.password,
-      isSharedPassword: widget.isSharedPassword,
-      forceRelay: widget.forceRelay,
-    );
+    if (!isRdp) {
+      gFFI.start(
+        widget.id,
+        password: widget.password,
+        isSharedPassword: widget.isSharedPassword,
+        forceRelay: widget.forceRelay,
+      );
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(
           isAndroid ? SystemUiMode.immersiveSticky : SystemUiMode.manual,
           overlays: []);
       gFFI.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      if (isRdp) {
+        _startRdpSession();
+      }
     });
     WakelockManager.enable(_uniqueKey);
     _physicalFocusNode.requestFocus();
@@ -1116,6 +1213,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     _resetLeftAnchorState();
+    _rdpStateWorker?.dispose();
+    _rdpStateWorker = null;
+    _rdpResizeTimer?.cancel();
+    _rdpResizeTimer = null;
+    if (isRdp) {
+      RdpManager.instance.onDesktopResizedCallback = null;
+      RdpManager.instance.onPointerPositionCallback = null;
+      RdpManager.instance.onPointerUpdatedCallback = null;
+      unawaited(RdpManager.instance.disconnect());
+    }
     _pushedFileWorker?.dispose();
     _displaysSubscription?.cancel();
     _piIsSetSubscription?.cancel();
@@ -1323,7 +1430,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     // Input the new string.
     if (newStr.length > 1) {
-      bind.sessionInputString(sessionId: sessionId, value: newStr);
+      if (isRdp) {
+        RdpManager.instance.sendUnicodeText(newStr);
+      } else {
+        bind.sessionInputString(sessionId: sessionId, value: newStr);
+      }
     } else {
       inputChar(newStr);
     }
@@ -1376,11 +1487,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 content == '（）' ||
                 content == '【】')) {
           // can not only input content[0], because when input ], [ are also auo insert, which cause ] never be input
-          bind.sessionInputString(sessionId: sessionId, value: content);
+          if (isRdp) {
+            RdpManager.instance.sendUnicodeText(content);
+          } else {
+            bind.sessionInputString(sessionId: sessionId, value: content);
+          }
           openKeyboard();
           return;
         }
-        bind.sessionInputString(sessionId: sessionId, value: content);
+        if (isRdp) {
+          RdpManager.instance.sendUnicodeText(content);
+        } else {
+          bind.sessionInputString(sessionId: sessionId, value: content);
+        }
       } else {
         inputChar(content);
       }
@@ -6975,18 +7094,41 @@ class ImagePaint extends StatelessWidget {
     }
     final adjust = c.getAdjustY();
     final applyCrop = c.isSingleAppMode && !c.isSingleAppTempFullScreen;
-    return CustomPaint(
-      painter: ImagePainter(
-        image: m.image,
-        x: c.x / s,
-        y: (c.y + adjust) / s,
-        scale: s,
-        cropLeft: applyCrop ? c.appCropLeft : 0,
-        cropTop: applyCrop ? c.appCropTop : 0,
-        cropRight: applyCrop ? c.appCropRight : 0,
-        cropBottom: applyCrop ? c.appCropBottom : 0,
-      ),
-    );
+    return Obx(() {
+      final rdp = RdpManager.instance;
+      final texId = rdp.textureId.value;
+      if (rdp.isActive.value && texId != null) {
+        final w = rdp.desktopWidth.value.toDouble();
+        final h = rdp.desktopHeight.value.toDouble();
+        return Transform.translate(
+          offset: Offset(c.x, c.y + adjust),
+          child: Transform.scale(
+            scale: s,
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: w,
+              height: h,
+              child: Texture(
+                textureId: texId,
+                filterQuality: FilterQuality.low,
+              ),
+            ),
+          ),
+        );
+      }
+      return CustomPaint(
+        painter: ImagePainter(
+          image: m.image,
+          x: c.x / s,
+          y: (c.y + adjust) / s,
+          scale: s,
+          cropLeft: applyCrop ? c.appCropLeft : 0,
+          cropTop: applyCrop ? c.appCropTop : 0,
+          cropRight: applyCrop ? c.appCropRight : 0,
+          cropBottom: applyCrop ? c.appCropBottom : 0,
+        ),
+      );
+    });
   }
 }
 

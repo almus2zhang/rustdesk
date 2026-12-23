@@ -58,3 +58,6 @@ libsciter.dylib
 flutter/web/
 *.keystore
 keystore_base64.txt
+
+# Prebuilt Android FreeRDP artifacts (compiled in CI)
+flutter/android/app/src/main/cpp/third_party/freerdp/

@@ -1,0 +1,319 @@
+package com.carriez.flutter_hbb.rdp
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Surface
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.view.TextureRegistry
+import java.io.File
+import java.util.concurrent.Executors
+
+class RdpPlatformController(
+    private val context: Context,
+    flutterEngine: FlutterEngine
+) : MethodChannel.MethodCallHandler, RdpNativeCallback {
+
+    companion object {
+        private const val TAG = "RdpPlatformController"
+        const val CHANNEL_NAME = "rdp_channel"
+    }
+
+    private val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
+    private val textureRegistry: TextureRegistry = flutterEngine.renderer
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    private var bridge: FreeRdpBridge? = null
+    private var aviProxy: AviRdpLocalProxy? = null
+    private var textureEntry: TextureRegistry.SurfaceTextureEntry? = null
+    private var renderSurface: Surface? = null
+    private var envInitialized = false
+
+    init {
+        channel.setMethodCallHandler(this)
+    }
+
+    private fun ensureNativeEnv() {
+        if (envInitialized) return
+        envInitialized = true
+        try {
+            android.system.Os.setenv("HOME", context.filesDir.absolutePath, true)
+            android.system.Os.setenv("XDG_CONFIG_HOME", context.filesDir.absolutePath, true)
+            android.system.Os.setenv("XDG_DATA_HOME", context.filesDir.absolutePath, true)
+            android.system.Os.setenv("XDG_CACHE_HOME", context.cacheDir.absolutePath, true)
+            android.system.Os.setenv("WLOG_APPENDER", "ANDROID", true)
+
+            val opensslConf = File(context.filesDir, "openssl_rdp.cnf")
+            opensslConf.writeText(
+                """
+                openssl_conf = openssl_init
+
+                [openssl_init]
+                providers = provider_sect
+
+                [provider_sect]
+                default = default_sect
+                legacy = legacy_sect
+
+                [default_sect]
+                activate = 1
+
+                [legacy_sect]
+                activate = 1
+                """.trimIndent() + "\n"
+            )
+            android.system.Os.setenv("OPENSSL_CONF", opensslConf.absolutePath, true)
+            android.system.Os.setenv("OPENSSL_MODULES", context.applicationInfo.nativeLibraryDir, true)
+        } catch (e: Exception) {
+            Log.w(TAG, "ensureNativeEnv warning: ${e.message}")
+        }
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "connect" -> handleConnect(call, result)
+            "disconnect" -> {
+                handleDisconnect()
+                result.success(null)
+            }
+            "updateResolution" -> {
+                val width = (call.argument<Int>("width") ?: 1920).coerceIn(640, 4096) / 4 * 4
+                val height = (call.argument<Int>("height") ?: 1080).coerceIn(480, 2560) / 4 * 4
+                val dpiScale = (call.argument<Int>("dpiScale") ?: 200).coerceIn(100, 500)
+                textureEntry?.surfaceTexture()?.setDefaultBufferSize(width, height)
+                bridge?.updateResolution(width, height, dpiScale)
+                result.success(null)
+            }
+            "sendMouseEvent" -> {
+                val flags = call.argument<Int>("flags") ?: 0
+                val x = call.argument<Int>("x") ?: 0
+                val y = call.argument<Int>("y") ?: 0
+                bridge?.sendMouseEvent(flags, x, y)
+                result.success(null)
+            }
+            "sendWheelEvent" -> {
+                val horizontal = call.argument<Boolean>("horizontal") ?: false
+                val steps = call.argument<Int>("steps") ?: 0
+                val x = call.argument<Int>("x") ?: 0
+                val y = call.argument<Int>("y") ?: 0
+                bridge?.sendWheelEvent(horizontal, steps, x, y)
+                result.success(null)
+            }
+            "sendKeyEvent" -> {
+                val down = call.argument<Boolean>("down") ?: true
+                val scanCode = call.argument<Int>("scanCode") ?: 0
+                val extended = call.argument<Boolean>("extended") ?: false
+                bridge?.sendKeyEvent(down, scanCode, extended)
+                result.success(null)
+            }
+            "sendUnicodeEvent" -> {
+                val down = call.argument<Boolean>("down") ?: true
+                val unicodeChar = call.argument<Int>("unicodeChar") ?: 0
+                bridge?.sendUnicodeEvent(down, unicodeChar)
+                result.success(null)
+            }
+            "sendClipboardText" -> {
+                val text = call.argument<String>("text") ?: ""
+                bridge?.sendClipboardText(text)
+                result.success(null)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun handleConnect(call: MethodCall, result: MethodChannel.Result) {
+        handleDisconnect()
+        ensureNativeEnv()
+
+        val rawHost = (call.argument<String>("host") ?: "").trim()
+        val rawPort = call.argument<Int>("port") ?: 3389
+        val username = call.argument<String>("username") ?: ""
+        val password = call.argument<String>("password") ?: ""
+        val domain = call.argument<String>("domain") ?: ""
+        val useDnsTxt = call.argument<Boolean>("useDnsTxt") ?: false
+        val useAviTunnel = call.argument<Boolean>("useAviTunnel") ?: false
+        val rdpInnerPort = call.argument<Int>("rdpInnerPort") ?: 3389
+        val width = ((call.argument<Int>("width") ?: 1920).coerceIn(640, 4096) / 4) * 4
+        val height = ((call.argument<Int>("height") ?: 1080).coerceIn(480, 2560) / 4) * 4
+        val dpiScale = (call.argument<Int>("dpiScale") ?: 200).coerceIn(100, 500)
+        val graphicsMode = call.argument<Int>("graphicsMode") ?: 0
+        val bandwidthProfile = call.argument<Int>("bandwidthProfile") ?: 0
+        val clipboardSync = call.argument<Boolean>("clipboardSync") ?: true
+        val nlaEnabled = call.argument<Boolean>("nlaEnabled") ?: true
+        val ignoreCert = call.argument<Boolean>("ignoreCert") ?: true
+
+        try {
+            val entry = textureRegistry.createSurfaceTexture()
+            entry.surfaceTexture().setDefaultBufferSize(width, height)
+            val surface = Surface(entry.surfaceTexture())
+            textureEntry = entry
+            renderSurface = surface
+
+            val b = FreeRdpBridge(this)
+            b.initContext()
+            b.attachSurface(surface, width, height)
+            bridge = b
+
+            val textureId = entry.id()
+            result.success(mapOf("textureId" to textureId, "width" to width, "height" to height))
+
+            fun startFreeRdpConnect(targetHost: String, targetPort: Int) {
+                var connectHost = targetHost
+                var connectPort = targetPort
+                if (useAviTunnel) {
+                    val proxy = AviRdpLocalProxy(
+                        remoteHost = targetHost,
+                        remotePort = targetPort,
+                        remoteRdpPort = rdpInnerPort
+                    )
+                    val localPort = proxy.start()
+                    aviProxy = proxy
+                    connectHost = "127.0.0.1"
+                    connectPort = localPort
+                    onConnectionStateChanged(
+                        FreeRdpBridge.STATE_CONNECTING,
+                        "已建立伪装 AVI 通道 ($targetHost:$targetPort)，正在连接 RDP..."
+                    )
+                }
+                b.connect(
+                    host = connectHost,
+                    port = connectPort,
+                    username = username,
+                    password = password,
+                    domain = domain,
+                    width = width,
+                    height = height,
+                    dpiScale = dpiScale,
+                    graphicsMode = graphicsMode,
+                    bandwidthProfile = bandwidthProfile,
+                    clipboardSync = clipboardSync,
+                    nlaEnabled = nlaEnabled,
+                    ignoreCert = ignoreCert
+                )
+            }
+
+            if (useDnsTxt) {
+                onConnectionStateChanged(FreeRdpBridge.STATE_CONNECTING, "正在解析 DNS TXT: $rawHost ...")
+                ioExecutor.execute {
+                    val resolved = DnsTxtResolver.resolveEndpointBlocking(rawHost)
+                    resolved.onSuccess { (ip, port) ->
+                        if (bridge !== b) return@onSuccess
+                        onConnectionStateChanged(
+                            FreeRdpBridge.STATE_CONNECTING,
+                            "已解析 $ip:$port，正在连接..."
+                        )
+                        startFreeRdpConnect(ip, port)
+                    }.onFailure { err ->
+                        if (bridge !== b) return@onFailure
+                        onConnectionStateChanged(
+                            FreeRdpBridge.STATE_ERROR,
+                            err.message ?: "DNS TXT 解析失败"
+                        )
+                    }
+                }
+            } else {
+                startFreeRdpConnect(rawHost, rawPort)
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "RDP connect init failed", e)
+            handleDisconnect()
+            result.error("RDP_INIT_ERROR", e.message ?: e.toString(), null)
+        }
+    }
+
+    private fun handleDisconnect() {
+        val b = bridge
+        bridge = null
+        try {
+            b?.detachSurface()
+            b?.disconnect()
+            b?.release()
+        } catch (e: Throwable) {
+            Log.w(TAG, "bridge cleanup error: ${e.message}")
+        }
+        try {
+            aviProxy?.stop()
+        } catch (_: Throwable) {
+        }
+        aviProxy = null
+        try {
+            renderSurface?.release()
+        } catch (_: Throwable) {
+        }
+        renderSurface = null
+        try {
+            textureEntry?.release()
+        } catch (_: Throwable) {
+        }
+        textureEntry = null
+    }
+
+    fun dispose() {
+        handleDisconnect()
+        channel.setMethodCallHandler(null)
+        ioExecutor.shutdownNow()
+    }
+
+    override fun onConnectionStateChanged(state: Int, message: String) {
+        mainHandler.post {
+            channel.invokeMethod("onStateChanged", mapOf("state" to state, "message" to message))
+        }
+    }
+
+    override fun onH264Frame(nalu: ByteArray) {
+        // Handled natively by FreeRDP MediaCodec backend
+    }
+
+    override fun onRemoteClipboardText(text: String) {
+        mainHandler.post {
+            channel.invokeMethod("onRemoteClipboardText", mapOf("text" to text))
+        }
+    }
+
+    override fun onRemoteImageAvailable(formatId: Int, isPng: Boolean) {}
+    override fun onRemoteImageData(data: ByteArray, isPng: Boolean) {}
+    override fun onRemoteFileListAvailable(names: Array<String>, sizes: LongArray, isDirs: BooleanArray) {}
+    override fun onRemoteFileChunk(streamId: Int, ok: Boolean, data: ByteArray?) {}
+
+    override fun onPointerUpdated(
+        mode: Int,
+        width: Int,
+        height: Int,
+        hotX: Int,
+        hotY: Int,
+        rgba: ByteArray?
+    ) {
+        mainHandler.post {
+            channel.invokeMethod(
+                "onPointerUpdated",
+                mapOf(
+                    "mode" to mode,
+                    "width" to width,
+                    "height" to height,
+                    "hotX" to hotX,
+                    "hotY" to hotY,
+                    "rgba" to rgba
+                )
+            )
+        }
+    }
+
+    override fun onPointerPosition(x: Int, y: Int) {
+        mainHandler.post {
+            channel.invokeMethod("onPointerPosition", mapOf("x" to x, "y" to y))
+        }
+    }
+
+    override fun onDesktopResized(width: Int, height: Int) {
+        mainHandler.post {
+            if (width > 0 && height > 0) {
+                textureEntry?.surfaceTexture()?.setDefaultBufferSize(width, height)
+            }
+            channel.invokeMethod("onDesktopResized", mapOf("width" to width, "height" to height))
+        }
+    }
+}

@@ -91,7 +91,7 @@ use windows_service::{
     define_windows_service,
     service::{
         ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
-        ServiceType,
+        ServiceType, SessionChangeReason,
     },
     service_control_handler::{self, ServiceControlHandlerResult},
 };
@@ -656,6 +656,21 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                 send_close(crate::POSTFIX_SERVICE).ok();
                 ServiceControlHandlerResult::NoError
             }
+            ServiceControl::SessionChange(param) => {
+                if param.reason == SessionChangeReason::RemoteDisconnect
+                    && is_rdp_auto_console()
+                {
+                    let sid = param.notification.session_id;
+                    log::info!(
+                        "RDP remote disconnect on session {}, restoring to console via tscon",
+                        sid
+                    );
+                    std::thread::spawn(move || {
+                        restore_rdp_session_to_console(sid);
+                    });
+                }
+                ServiceControlHandlerResult::NoError
+            }
             _ => ServiceControlHandlerResult::NotImplemented,
         }
     };
@@ -668,8 +683,8 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
         service_type: SERVICE_TYPE,
         // The new state
         current_state: ServiceState::Running,
-        // Accept stop events when running
-        controls_accepted: ServiceControlAccept::STOP,
+        // Accept stop and session change events when running
+        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SESSION_CHANGE,
         // Used to report an error when starting or stopping only, otherwise must be zero
         exit_code: ServiceExitCode::Win32(0),
         // Only used for pending states, otherwise must be zero
@@ -1061,6 +1076,38 @@ pub fn set_share_rdp(enable: bool) {
         if enable { "true" } else { "false" }
     );
     run_cmds(cmd, false, "share_rdp").ok();
+}
+
+pub fn is_rdp_auto_console() -> bool {
+    Config::get_option("disable-rdp-auto-console") != "Y"
+}
+
+fn restore_rdp_session_to_console(session_id: u32) {
+    if session_id == 0 || session_id == 0xFFFFFFFF {
+        return;
+    }
+    // Brief delay so termsrv finishes tearing down the RDP transport before reattaching to console.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut cmd = std::process::Command::new("tscon.exe");
+    cmd.args([&session_id.to_string(), "/dest:console"])
+        .creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) => {
+            if out.status.success() {
+                log::info!("tscon restored session {} to console", session_id);
+            } else {
+                log::warn!(
+                    "tscon session {} to console exited with {:?}: {}",
+                    session_id,
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+        }
+        Err(e) => {
+            log::warn!("failed to run tscon for session {}: {}", session_id, e);
+        }
+    }
 }
 
 pub fn get_current_process_session_id() -> Option<u32> {

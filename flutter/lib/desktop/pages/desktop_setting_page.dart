@@ -1619,6 +1619,15 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     bool enabled = !locked;
     return _Card(title: 'Security', children: [
       shareRdp(context, enabled),
+      Offstage(
+        offstage: !(isWindows && bind.mainIsInstalled()),
+        child: _OptionCheckBox(
+            context,
+            'Auto return to console after RDP disconnect',
+            kOptionDisableRdpAutoConsole,
+            reverse: true,
+            enabled: enabled),
+      ),
       _OptionCheckBox(context, 'Deny LAN discovery', 'enable-lan-discovery',
           reverse: true, enabled: enabled),
       ...directIp(context),

@@ -239,6 +239,31 @@ jobs:
           name: librustdesk.so.${{ matrix.job.target }}
           path: ./target/${{ matrix.job.target }}/release/liblibrustdesk.so
 
+      - name: Cache FreeRDP Android (arm64-v8a)
+        if: matrix.job.target == 'aarch64-linux-android'
+        id: cache-freerdp
+        uses: actions/cache@v4
+        with:
+          path: |
+            flutter/android/app/src/main/cpp/third_party/freerdp
+          key: freerdp-3.9.0-openssl-3.3.2-arm64-${{ env.NDK_VERSION }}-v1
+
+      - name: Build FreeRDP Android (arm64-v8a)
+        if: matrix.job.target == 'aarch64-linux-android'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          if [ "${{ steps.cache-freerdp.outputs.cache-hit }}" != "true" ]; then
+            chmod +x ./flutter/build_freerdp_android.sh
+            ./flutter/build_freerdp_android.sh
+          else
+            mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
+            cp ./flutter/android/app/src/main/cpp/third_party/freerdp/libs/arm64-v8a/libfreerdp3.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
+            cp ./flutter/android/app/src/main/cpp/third_party/freerdp/libs/arm64-v8a/libfreerdp-client3.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
+            cp ./flutter/android/app/src/main/cpp/third_party/freerdp/libs/arm64-v8a/libwinpr3.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
+          fi
+
       - name: Build rustdesk
         shell: bash
         env:

@@ -20,6 +20,7 @@ import 'input_modifier_utils.dart';
 import 'relative_mouse_model.dart';
 import '../common.dart';
 import '../consts.dart';
+import '../mobile/rdp/rdp_manager.dart';
 
 /// Mouse button enum.
 enum MouseButtons { left, right, wheel, back, forward }
@@ -1047,6 +1048,20 @@ class InputModel {
   void inputKey(String name, {bool? down, bool? press}) {
     if (!keyboardPerm) return;
     if (isViewCamera) return;
+    if (RdpManager.instance.isActive.value) {
+      if (ctrl) RdpManager.instance.sendVkKey('VK_CONTROL', down: true, press: false);
+      if (alt) RdpManager.instance.sendVkKey('VK_MENU', down: true, press: false);
+      if (shift) RdpManager.instance.sendVkKey('VK_SHIFT', down: true, press: false);
+      if (command) RdpManager.instance.sendVkKey('VK_LWIN', down: true, press: false);
+      RdpManager.instance.sendVkKey(name, down: down, press: press ?? true);
+      if (press ?? true) {
+        if (command) RdpManager.instance.sendVkKey('VK_LWIN', down: false, press: false);
+        if (shift) RdpManager.instance.sendVkKey('VK_SHIFT', down: false, press: false);
+        if (alt) RdpManager.instance.sendVkKey('VK_MENU', down: false, press: false);
+        if (ctrl) RdpManager.instance.sendVkKey('VK_CONTROL', down: false, press: false);
+      }
+      return;
+    }
     bind.sessionInputKey(
         sessionId: sessionId,
         name: name,
@@ -1117,6 +1132,12 @@ class InputModel {
   /// Send scroll event with scroll distance [y].
   Future<void> scroll(int y) async {
     if (isViewCamera) return;
+    if (RdpManager.instance.isActive.value) {
+      final cx = (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
+      final cy = (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
+      RdpManager.instance.sendWheelEvent(false, y, cx, cy);
+      return;
+    }
     await bind.sessionSendMouse(
         sessionId: sessionId,
         msg: json
@@ -1141,6 +1162,19 @@ class InputModel {
   /// Used for side button releases that must go through even if permissions
   /// changed after the matching down was sent.
   Future<void> _sendMouseUnchecked(String type, MouseButtons button) async {
+    if (RdpManager.instance.isActive.value) {
+      int btnFlag = RdpManager.ptrFlagsButton1;
+      if (button == MouseButtons.right) {
+        btnFlag = RdpManager.ptrFlagsButton2;
+      } else if (button == MouseButtons.wheel) {
+        btnFlag = RdpManager.ptrFlagsButton3;
+      }
+      final flags = (type == 'down') ? (RdpManager.ptrFlagsDown | btnFlag) : btnFlag;
+      final cx = (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
+      final cy = (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
+      RdpManager.instance.sendMouseEvent(flags, cx, cy);
+      return;
+    }
     await bind.sessionSendMouse(
         sessionId: sessionId,
         msg: json.encode(modify({'type': type, 'buttons': button.value})));
@@ -1187,6 +1221,10 @@ class InputModel {
     if (isViewCamera) return;
     var x2 = x.toInt();
     var y2 = y.toInt();
+    if (RdpManager.instance.isActive.value) {
+      RdpManager.instance.sendMouseEvent(RdpManager.ptrFlagsMove, x2, y2);
+      return;
+    }
     await bind.sessionSendMouse(
         sessionId: sessionId,
         msg: json.encode(modify({'x': '$x2', 'y': '$y2'})));
@@ -1389,6 +1427,13 @@ class InputModel {
             Offset(x.toDouble(), y.toDouble()));
       } else {
         if (isViewCamera) return;
+        if (RdpManager.instance.isActive.value) {
+          final cx = (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
+          final cy = (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
+          if (y != 0) RdpManager.instance.sendWheelEvent(false, y, cx, cy);
+          if (x != 0) RdpManager.instance.sendWheelEvent(true, x, cx, cy);
+          return;
+        }
         bind.sessionSendMouse(
             sessionId: sessionId,
             msg: '{"type": "trackpad", "x": "$x", "y": "$y"}');
@@ -1446,9 +1491,16 @@ class InputModel {
         return;
       }
 
-      bind.sessionSendMouse(
-          sessionId: sessionId,
-          msg: '{"type": "trackpad", "x": "$dx", "y": "$dy"}');
+      if (RdpManager.instance.isActive.value) {
+        final cx = (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
+        final cy = (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
+        if (dy != 0) RdpManager.instance.sendWheelEvent(false, dy, cx, cy);
+        if (dx != 0) RdpManager.instance.sendWheelEvent(true, dx, cx, cy);
+      } else {
+        bind.sessionSendMouse(
+            sessionId: sessionId,
+            msg: '{"type": "trackpad", "x": "$dx", "y": "$dy"}');
+      }
       _scheduleFling(x, y, delay);
     });
   }

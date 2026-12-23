@@ -16,6 +16,8 @@ import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
+import '../rdp/rdp_dialogs.dart';
+import '../rdp/rdp_manager.dart';
 import 'home_page.dart';
 
 /// Connection page for connecting to a remote peer.
@@ -64,6 +66,9 @@ class _ConnectionPageState extends State<ConnectionPage> {
     super.initState();
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
+    if (isAndroid) {
+      RdpManager.instance.loadProfiles();
+    }
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
@@ -148,6 +153,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
             Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
           _buildDisclaimerBanner(),
           _buildRemoteIDTextField(),
+          if (isAndroid) _buildRdpProfilesSection(),
         ])),
         SliverFillRemaining(
           hasScrollBody: true,
@@ -160,8 +166,157 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Callback for the connect button.
   /// Connects to the selected peer.
   void onConnect() {
+    final rawText = _idEditingController.text.trim();
+    if (isAndroid) {
+      final lower = rawText.toLowerCase();
+      if (lower.startsWith('rdpavi://')) {
+        _openRdpFromInput(rawText.substring(9),
+            forceDnsTxt: false, forceAvi: true);
+        return;
+      }
+      if (lower.startsWith('rdptxt://')) {
+        _openRdpFromInput(rawText.substring(9), forceDnsTxt: true);
+        return;
+      }
+      if (lower.startsWith('rdp://')) {
+        _openRdpFromInput(rawText.substring(6), forceDnsTxt: false);
+        return;
+      }
+    }
     var id = _idController.id;
     connect(context, id);
+  }
+
+  Future<void> _openRdpFromInput(String rawInput,
+      {bool? forceDnsTxt, bool? forceAvi}) async {
+    var input = rawInput.trim();
+    var useDnsTxt = forceDnsTxt ?? false;
+    var useAvi = forceAvi ?? false;
+    var port = 3389;
+    if (input.toLowerCase().startsWith('rdpavi://')) {
+      input = input.substring(9);
+      useAvi = true;
+    } else if (input.toLowerCase().startsWith('rdptxt://')) {
+      input = input.substring(9);
+      useDnsTxt = true;
+    } else if (input.toLowerCase().startsWith('rdp://')) {
+      input = input.substring(6);
+    }
+    if (!useDnsTxt && input.contains(':') && !input.startsWith('[')) {
+      final idx = input.lastIndexOf(':');
+      final maybePort = int.tryParse(input.substring(idx + 1));
+      if (maybePort != null && maybePort > 0 && maybePort <= 65535) {
+        input = input.substring(0, idx);
+        port = maybePort;
+      }
+    }
+    // Check if an existing saved RDP profile matches this host
+    final existing = RdpManager.instance.savedProfiles.firstWhereOrNull(
+      (p) =>
+          p.host.toLowerCase() == input.toLowerCase() &&
+          (useDnsTxt ? p.useDnsTxt : p.port == port),
+    );
+    if (existing != null && input.isNotEmpty) {
+      await connectAndroidRdp(context, existing);
+      return;
+    }
+    final initial = RdpProfile(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      host: input,
+      port: port,
+      useDnsTxt: useDnsTxt,
+      useAviTunnel: useAvi,
+    );
+    final res = await showRdpConfigDialog(
+      context,
+      initial: initial,
+      title: 'RDP 连接 / 保存',
+    );
+    if (res == null) return;
+    await RdpManager.instance.saveProfile(res.profile);
+    if (res.connectNow && mounted) {
+      await connectAndroidRdp(context, res.profile);
+    }
+  }
+
+  Widget _buildRdpProfilesSection() {
+    return Obx(() {
+      final profiles = RdpManager.instance.savedProfiles;
+      if (profiles.isEmpty) return const SizedBox.shrink();
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Container(
+          constraints: kMobilePageConstraints,
+          margin: const EdgeInsets.only(bottom: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: profiles.map((p) {
+              return Card(
+                margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: ListTile(
+                  dense: true,
+                  leading: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade700,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: const Text(
+                      'RDP',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  title: Text(
+                    p.displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    '${p.useDnsTxt ? 'DNS TXT: ${p.host}' : '${p.host}:${p.port}'}${p.useAviTunnel ? '  •  AVI' : ''}  •  DPI ${p.dpiScale}%',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  onTap: () => connectAndroidRdp(context, p),
+                  trailing: PopupMenuButton<String>(
+                    onSelected: (action) async {
+                      if (action == 'edit') {
+                        final res = await showRdpConfigDialog(
+                          context,
+                          initial: p,
+                          title: '编辑 RDP 主机',
+                        );
+                        if (res != null) {
+                          await RdpManager.instance.saveProfile(res.profile);
+                          if (res.connectNow && mounted) {
+                            await connectAndroidRdp(context, res.profile);
+                          }
+                        }
+                      } else if (action == 'delete') {
+                        await RdpManager.instance.deleteProfile(p.id);
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'edit', child: Text('编辑')),
+                      PopupMenuItem(value: 'delete', child: Text('删除')),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      );
+    });
   }
 
   void onFocusChanged() {
@@ -414,6 +569,30 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         },
                         icon: Icon(Icons.clear, color: MyTheme.darkGray)),
                   )),
+              if (isAndroid)
+                Padding(
+                  padding: const EdgeInsets.only(right: 2),
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(44, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      backgroundColor: Colors.blue.withOpacity(0.12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    onPressed: () =>
+                        _openRdpFromInput(_idEditingController.text),
+                    child: Text(
+                      'RDP',
+                      style: TextStyle(
+                        color: Colors.blue.shade700,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ),
               SizedBox(
                 width: 60,
                 height: 60,

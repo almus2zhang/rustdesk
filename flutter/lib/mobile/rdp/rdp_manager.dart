@@ -1,0 +1,622 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+
+class RdpScanCode {
+  final int code;
+  final bool extended;
+  const RdpScanCode(this.code, [this.extended = false]);
+}
+
+class RdpProfile {
+  final String id;
+  final String name;
+  final String host;
+  final int port;
+  final String username;
+  final String password;
+  final String domain;
+  final bool useDnsTxt;
+  final bool useAviTunnel;
+  final int rdpInnerPort;
+  // auto, 1080p, 1440p, 4k, custom
+  final String resolutionMode;
+  final int customWidth;
+  final int customHeight;
+  final int dpiScale;
+  // 0=HYBRID(AVC444), 1=OFFICE_SHARP_RFX, 2=VIDEO_AVC444, 3=LEGACY_GDI
+  final int graphicsMode;
+  final bool ignoreCert;
+  final bool nlaEnabled;
+
+  const RdpProfile({
+    required this.id,
+    this.name = '',
+    required this.host,
+    this.port = 3389,
+    this.username = '',
+    this.password = '',
+    this.domain = '',
+    this.useDnsTxt = false,
+    this.useAviTunnel = false,
+    this.rdpInnerPort = 3389,
+    this.resolutionMode = 'auto',
+    this.customWidth = 1920,
+    this.customHeight = 1080,
+    this.dpiScale = 200,
+    this.graphicsMode = 0,
+    this.ignoreCert = true,
+    this.nlaEnabled = true,
+  });
+
+  String get displayTitle => name.isNotEmpty
+      ? name
+      : (useDnsTxt ? '$host (TXT)' : '$host:$port');
+
+  RdpProfile copyWith({
+    String? id,
+    String? name,
+    String? host,
+    int? port,
+    String? username,
+    String? password,
+    String? domain,
+    bool? useDnsTxt,
+    bool? useAviTunnel,
+    int? rdpInnerPort,
+    String? resolutionMode,
+    int? customWidth,
+    int? customHeight,
+    int? dpiScale,
+    int? graphicsMode,
+    bool? ignoreCert,
+    bool? nlaEnabled,
+  }) {
+    return RdpProfile(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      host: host ?? this.host,
+      port: port ?? this.port,
+      username: username ?? this.username,
+      password: password ?? this.password,
+      domain: domain ?? this.domain,
+      useDnsTxt: useDnsTxt ?? this.useDnsTxt,
+      useAviTunnel: useAviTunnel ?? this.useAviTunnel,
+      rdpInnerPort: rdpInnerPort ?? this.rdpInnerPort,
+      resolutionMode: resolutionMode ?? this.resolutionMode,
+      customWidth: customWidth ?? this.customWidth,
+      customHeight: customHeight ?? this.customHeight,
+      dpiScale: dpiScale ?? this.dpiScale,
+      graphicsMode: graphicsMode ?? this.graphicsMode,
+      ignoreCert: ignoreCert ?? this.ignoreCert,
+      nlaEnabled: nlaEnabled ?? this.nlaEnabled,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'host': host,
+        'port': port,
+        'username': username,
+        'password': password,
+        'domain': domain,
+        'useDnsTxt': useDnsTxt,
+        'useAviTunnel': useAviTunnel,
+        'rdpInnerPort': rdpInnerPort,
+        'resolutionMode': resolutionMode,
+        'customWidth': customWidth,
+        'customHeight': customHeight,
+        'dpiScale': dpiScale,
+        'graphicsMode': graphicsMode,
+        'ignoreCert': ignoreCert,
+        'nlaEnabled': nlaEnabled,
+      };
+
+  factory RdpProfile.fromJson(Map<String, dynamic> json) => RdpProfile(
+        id: (json['id'] ?? '').toString(),
+        name: (json['name'] ?? '').toString(),
+        host: (json['host'] ?? '').toString(),
+        port: (json['port'] is int)
+            ? json['port'] as int
+            : int.tryParse('${json['port']}') ?? 3389,
+        username: (json['username'] ?? '').toString(),
+        password: (json['password'] ?? '').toString(),
+        domain: (json['domain'] ?? '').toString(),
+        useDnsTxt: json['useDnsTxt'] == true,
+        useAviTunnel: json['useAviTunnel'] == true,
+        rdpInnerPort: (json['rdpInnerPort'] is int)
+            ? json['rdpInnerPort'] as int
+            : int.tryParse('${json['rdpInnerPort']}') ?? 3389,
+        resolutionMode: (json['resolutionMode'] ?? 'auto').toString(),
+        customWidth: (json['customWidth'] is int)
+            ? json['customWidth'] as int
+            : int.tryParse('${json['customWidth']}') ?? 1920,
+        customHeight: (json['customHeight'] is int)
+            ? json['customHeight'] as int
+            : int.tryParse('${json['customHeight']}') ?? 1080,
+        dpiScale: (json['dpiScale'] is int)
+            ? json['dpiScale'] as int
+            : int.tryParse('${json['dpiScale']}') ?? 200,
+        graphicsMode: (json['graphicsMode'] is int)
+            ? json['graphicsMode'] as int
+            : int.tryParse('${json['graphicsMode']}') ?? 0,
+        ignoreCert: json['ignoreCert'] != false,
+        nlaEnabled: json['nlaEnabled'] != false,
+      );
+
+  (int, int) resolveTargetSize(int screenPhysW, int screenPhysH) {
+    int w;
+    int h;
+    switch (resolutionMode) {
+      case '1080p':
+        w = 1920;
+        h = 1080;
+        break;
+      case '1440p':
+        w = 2560;
+        h = 1440;
+        break;
+      case '4k':
+        w = 3840;
+        h = 2160;
+        break;
+      case 'custom':
+        w = customWidth;
+        h = customHeight;
+        break;
+      case 'auto':
+      default:
+        w = screenPhysW;
+        h = screenPhysH;
+        break;
+    }
+    w = (w.clamp(640, 4096) ~/ 4) * 4;
+    h = (h.clamp(480, 2560) ~/ 4) * 4;
+    return (w < 640 ? 640 : w, h < 480 ? 480 : h);
+  }
+}
+
+class RdpManager {
+  RdpManager._() {
+    if (!kIsWeb && Platform.isAndroid) {
+      _channel.setMethodCallHandler(_handleNativeCall);
+    }
+  }
+
+  static final RdpManager instance = RdpManager._();
+
+  static const MethodChannel _channel = MethodChannel('rdp_channel');
+  static const String _profilesLocalOptionKey = 'android_rdp_profiles_v1';
+
+  static const int stateDisconnected = 0;
+  static const int stateConnecting = 1;
+  static const int stateConnected = 2;
+  static const int stateError = 3;
+
+  // RDP mouse flags
+  static const int ptrFlagsMove = 0x0800;
+  static const int ptrFlagsDown = 0x8000;
+  static const int ptrFlagsButton1 = 0x1000; // left
+  static const int ptrFlagsButton2 = 0x2000; // right
+  static const int ptrFlagsButton3 = 0x4000; // middle
+
+  final RxBool isActive = false.obs;
+  final RxnInt textureId = RxnInt();
+  final RxInt connectionState = stateDisconnected.obs;
+  final RxString statusMessage = ''.obs;
+  final RxInt desktopWidth = 1920.obs;
+  final RxInt desktopHeight = 1080.obs;
+  final Rxn<RdpProfile> activeProfile = Rxn<RdpProfile>();
+  final RxList<RdpProfile> savedProfiles = <RdpProfile>[].obs;
+
+  // Cursor state pushed from native FreeRDP
+  final RxDouble cursorX = 0.0.obs;
+  final RxDouble cursorY = 0.0.obs;
+  final RxBool cursorVisible = true.obs;
+  void Function(int width, int height)? onDesktopResizedCallback;
+  void Function(int mode, int w, int h, int hotX, int hotY, Uint8List? rgba)?
+      onPointerUpdatedCallback;
+  void Function(int x, int y)? onPointerPositionCallback;
+
+  Future<void> loadProfiles() async {
+    try {
+      final raw = await bind.mainGetLocalOption(key: _profilesLocalOptionKey);
+      if (raw.isEmpty) {
+        savedProfiles.clear();
+        return;
+      }
+      final list = jsonDecode(raw) as List<dynamic>;
+      savedProfiles.assignAll(
+        list
+            .whereType<Map>()
+            .map((m) => RdpProfile.fromJson(Map<String, dynamic>.from(m))),
+      );
+    } catch (e) {
+      debugPrint('RdpManager.loadProfiles error: $e');
+    }
+  }
+
+  Future<void> saveProfile(RdpProfile profile) async {
+    final idx = savedProfiles.indexWhere((p) => p.id == profile.id);
+    if (idx >= 0) {
+      savedProfiles[idx] = profile;
+    } else {
+      savedProfiles.insert(0, profile);
+    }
+    await _persistProfiles();
+  }
+
+  Future<void> deleteProfile(String id) async {
+    savedProfiles.removeWhere((p) => p.id == id);
+    await _persistProfiles();
+  }
+
+  Future<void> _persistProfiles() async {
+    final raw = jsonEncode(savedProfiles.map((e) => e.toJson()).toList());
+    await bind.mainSetLocalOption(key: _profilesLocalOptionKey, value: raw);
+  }
+
+  Future<RdpProfile> loadPeerRdpProfile(String peerId, {String defaultName = ''}) async {
+    final host = await bind.mainGetPeerOption(id: peerId, key: 'rdp_host');
+    final portStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_port');
+    final username = await bind.mainGetPeerOption(id: peerId, key: 'rdp_username');
+    final password = await bind.mainGetPeerOption(id: peerId, key: 'rdp_password');
+    final domain = await bind.mainGetPeerOption(id: peerId, key: 'rdp_domain');
+    final useDnsTxtStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_use_dns_txt');
+    final useAviStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_use_avi');
+    final innerPortStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_inner_port');
+    final resMode = await bind.mainGetPeerOption(id: peerId, key: 'rdp_res_mode');
+    final customW = await bind.mainGetPeerOption(id: peerId, key: 'rdp_custom_w');
+    final customH = await bind.mainGetPeerOption(id: peerId, key: 'rdp_custom_h');
+    final dpiStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_dpi_scale');
+    final gfxStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_graphics_mode');
+    final ignoreCertStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_ignore_cert');
+
+    return RdpProfile(
+      id: 'peer:$peerId',
+      name: defaultName.isNotEmpty ? defaultName : peerId,
+      host: host,
+      port: int.tryParse(portStr) ?? 3389,
+      username: username,
+      password: password,
+      domain: domain,
+      useDnsTxt: useDnsTxtStr == 'Y',
+      useAviTunnel: useAviStr == 'Y',
+      rdpInnerPort: int.tryParse(innerPortStr) ?? 3389,
+      resolutionMode: resMode.isNotEmpty ? resMode : 'auto',
+      customWidth: int.tryParse(customW) ?? 1920,
+      customHeight: int.tryParse(customH) ?? 1080,
+      dpiScale: int.tryParse(dpiStr) ?? 200,
+      graphicsMode: int.tryParse(gfxStr) ?? 0,
+      ignoreCert: ignoreCertStr != 'N',
+    );
+  }
+
+  Future<void> savePeerRdpProfile(String peerId, RdpProfile p) async {
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_host', value: p.host);
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_port', value: '${p.port}');
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_username', value: p.username);
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_password', value: p.password);
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_domain', value: p.domain);
+    await bind.mainSetPeerOption(
+        id: peerId, key: 'rdp_use_dns_txt', value: p.useDnsTxt ? 'Y' : 'N');
+    await bind.mainSetPeerOption(
+        id: peerId, key: 'rdp_use_avi', value: p.useAviTunnel ? 'Y' : 'N');
+    await bind.mainSetPeerOption(
+        id: peerId, key: 'rdp_inner_port', value: '${p.rdpInnerPort}');
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_res_mode', value: p.resolutionMode);
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_custom_w', value: '${p.customWidth}');
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_custom_h', value: '${p.customHeight}');
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_dpi_scale', value: '${p.dpiScale}');
+    await bind.mainSetPeerOption(id: peerId, key: 'rdp_graphics_mode', value: '${p.graphicsMode}');
+    await bind.mainSetPeerOption(
+        id: peerId, key: 'rdp_ignore_cert', value: p.ignoreCert ? 'Y' : 'N');
+  }
+
+  Future<bool> connect(
+    RdpProfile profile, {
+    required int screenPhysW,
+    required int screenPhysH,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    final (w, h) = profile.resolveTargetSize(screenPhysW, screenPhysH);
+    activeProfile.value = profile;
+    desktopWidth.value = w;
+    desktopHeight.value = h;
+    cursorX.value = w / 2.0;
+    cursorY.value = h / 2.0;
+    connectionState.value = stateConnecting;
+    statusMessage.value =
+        profile.useDnsTxt ? '正在解析 ${profile.host}...' : '正在连接 ${profile.host}:${profile.port}...';
+    isActive.value = true;
+
+    try {
+      final res = await _channel.invokeMethod<Map>('connect', {
+        'host': profile.host,
+        'port': profile.port,
+        'username': profile.username,
+        'password': profile.password,
+        'domain': profile.domain,
+        'useDnsTxt': profile.useDnsTxt,
+        'useAviTunnel': profile.useAviTunnel,
+        'rdpInnerPort': profile.rdpInnerPort,
+        'width': w,
+        'height': h,
+        'dpiScale': profile.dpiScale,
+        'graphicsMode': profile.graphicsMode,
+        'bandwidthProfile': 0,
+        'clipboardSync': true,
+        'nlaEnabled': profile.nlaEnabled,
+        'ignoreCert': profile.ignoreCert,
+      });
+      if (res != null && res['textureId'] != null) {
+        textureId.value = (res['textureId'] as num).toInt();
+        return true;
+      }
+      return false;
+    } catch (e) {
+      connectionState.value = stateError;
+      statusMessage.value = '连接初始化失败: $e';
+      return false;
+    }
+  }
+
+  Future<void> disconnect() async {
+    isActive.value = false;
+    textureId.value = null;
+    connectionState.value = stateDisconnected;
+    statusMessage.value = '';
+    activeProfile.value = null;
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await _channel.invokeMethod('disconnect');
+      } catch (_) {}
+    }
+  }
+
+  Future<void> updateResolution(int width, int height, {int? dpiScale}) async {
+    if (!isActive.value || kIsWeb || !Platform.isAndroid) return;
+    final w = (width.clamp(640, 4096) ~/ 4) * 4;
+    final h = (height.clamp(480, 2560) ~/ 4) * 4;
+    final dpi = dpiScale ?? activeProfile.value?.dpiScale ?? 200;
+    desktopWidth.value = w;
+    desktopHeight.value = h;
+    try {
+      await _channel.invokeMethod('updateResolution', {
+        'width': w,
+        'height': h,
+        'dpiScale': dpi,
+      });
+    } catch (_) {}
+  }
+
+  void sendMouseEvent(int flags, int x, int y) {
+    if (!isActive.value || kIsWeb || !Platform.isAndroid) return;
+    final cx = x.clamp(0, (desktopWidth.value - 1).clamp(0, 4096));
+    final cy = y.clamp(0, (desktopHeight.value - 1).clamp(0, 2560));
+    cursorX.value = cx.toDouble();
+    cursorY.value = cy.toDouble();
+    _channel.invokeMethod('sendMouseEvent', {
+      'flags': flags,
+      'x': cx,
+      'y': cy,
+    });
+  }
+
+  void sendWheelEvent(bool horizontal, int steps, int x, int y) {
+    if (!isActive.value || steps == 0 || kIsWeb || !Platform.isAndroid) return;
+    final cx = x.clamp(0, (desktopWidth.value - 1).clamp(0, 4096));
+    final cy = y.clamp(0, (desktopHeight.value - 1).clamp(0, 2560));
+    _channel.invokeMethod('sendWheelEvent', {
+      'horizontal': horizontal,
+      'steps': steps,
+      'x': cx,
+      'y': cy,
+    });
+  }
+
+  void sendKeyEvent(bool down, int scanCode, {bool extended = false}) {
+    if (!isActive.value || kIsWeb || !Platform.isAndroid) return;
+    _channel.invokeMethod('sendKeyEvent', {
+      'down': down,
+      'scanCode': scanCode,
+      'extended': extended,
+    });
+  }
+
+  void sendUnicodeEvent(bool down, int unicodeChar) {
+    if (!isActive.value || kIsWeb || !Platform.isAndroid) return;
+    _channel.invokeMethod('sendUnicodeEvent', {
+      'down': down,
+      'unicodeChar': unicodeChar,
+    });
+  }
+
+  void sendUnicodeText(String text) {
+    if (!isActive.value || text.isEmpty) return;
+    for (final rune in text.runes) {
+      if (rune <= 0xFFFF) {
+        sendUnicodeEvent(true, rune);
+        sendUnicodeEvent(false, rune);
+      }
+    }
+  }
+
+  void sendClipboardText(String text) {
+    if (!isActive.value || kIsWeb || !Platform.isAndroid) return;
+    _channel.invokeMethod('sendClipboardText', {'text': text});
+  }
+
+  void sendVkKey(String name, {bool? down, bool? press}) {
+    if (!isActive.value) return;
+    final sc = vkToScanCode(name);
+    if (sc != null) {
+      if (press == true || down == null) {
+        sendKeyEvent(true, sc.code, extended: sc.extended);
+        sendKeyEvent(false, sc.code, extended: sc.extended);
+      } else {
+        sendKeyEvent(down, sc.code, extended: sc.extended);
+      }
+    } else if (name.length == 1) {
+      final codeUnit = name.codeUnitAt(0);
+      if (press == true || down == null) {
+        sendUnicodeEvent(true, codeUnit);
+        sendUnicodeEvent(false, codeUnit);
+      } else {
+        sendUnicodeEvent(down, codeUnit);
+      }
+    }
+  }
+
+  Future<dynamic> _handleNativeCall(MethodCall call) async {
+    switch (call.method) {
+      case 'onStateChanged':
+        final args = call.arguments as Map?;
+        final state = (args?['state'] as num?)?.toInt() ?? stateDisconnected;
+        final msg = (args?['message'] as String?) ?? '';
+        connectionState.value = state;
+        statusMessage.value = msg;
+        break;
+      case 'onDesktopResized':
+        final args = call.arguments as Map?;
+        final w = (args?['width'] as num?)?.toInt() ?? 0;
+        final h = (args?['height'] as num?)?.toInt() ?? 0;
+        if (w > 0 && h > 0) {
+          desktopWidth.value = w;
+          desktopHeight.value = h;
+          onDesktopResizedCallback?.call(w, h);
+        }
+        break;
+      case 'onPointerUpdated':
+        final args = call.arguments as Map?;
+        final mode = (args?['mode'] as num?)?.toInt() ?? 1;
+        final w = (args?['width'] as num?)?.toInt() ?? 0;
+        final h = (args?['height'] as num?)?.toInt() ?? 0;
+        final hotX = (args?['hotX'] as num?)?.toInt() ?? 0;
+        final hotY = (args?['hotY'] as num?)?.toInt() ?? 0;
+        final rgba = args?['rgba'] as Uint8List?;
+        cursorVisible.value = mode != 2;
+        onPointerUpdatedCallback?.call(mode, w, h, hotX, hotY, rgba);
+        break;
+      case 'onPointerPosition':
+        final args = call.arguments as Map?;
+        final x = (args?['x'] as num?)?.toInt() ?? 0;
+        final y = (args?['y'] as num?)?.toInt() ?? 0;
+        cursorX.value = x.toDouble();
+        cursorY.value = y.toDouble();
+        onPointerPositionCallback?.call(x, y);
+        break;
+      case 'onRemoteClipboardText':
+        final args = call.arguments as Map?;
+        final text = (args?['text'] as String?) ?? '';
+        if (text.isNotEmpty) {
+          Clipboard.setData(ClipboardData(text: text));
+        }
+        break;
+    }
+    return null;
+  }
+
+  static RdpScanCode? vkToScanCode(String name) {
+    final k = name.toUpperCase();
+    return _vkScanMap[k];
+  }
+
+  static const Map<String, RdpScanCode> _vkScanMap = {
+    'VK_ESCAPE': RdpScanCode(0x01),
+    'VK_1': RdpScanCode(0x02),
+    'VK_2': RdpScanCode(0x03),
+    'VK_3': RdpScanCode(0x04),
+    'VK_4': RdpScanCode(0x05),
+    'VK_5': RdpScanCode(0x06),
+    'VK_6': RdpScanCode(0x07),
+    'VK_7': RdpScanCode(0x08),
+    'VK_8': RdpScanCode(0x09),
+    'VK_9': RdpScanCode(0x0A),
+    'VK_0': RdpScanCode(0x0B),
+    'VK_OEM_MINUS': RdpScanCode(0x0C),
+    'VK_OEM_PLUS': RdpScanCode(0x0D),
+    'VK_BACK': RdpScanCode(0x0E),
+    'VK_TAB': RdpScanCode(0x0F),
+    'VK_Q': RdpScanCode(0x10),
+    'VK_W': RdpScanCode(0x11),
+    'VK_E': RdpScanCode(0x12),
+    'VK_R': RdpScanCode(0x13),
+    'VK_T': RdpScanCode(0x14),
+    'VK_Y': RdpScanCode(0x15),
+    'VK_U': RdpScanCode(0x16),
+    'VK_I': RdpScanCode(0x17),
+    'VK_O': RdpScanCode(0x18),
+    'VK_P': RdpScanCode(0x19),
+    'VK_OEM_4': RdpScanCode(0x1A),
+    'VK_OEM_6': RdpScanCode(0x1B),
+    'VK_RETURN': RdpScanCode(0x1C),
+    'VK_ENTER': RdpScanCode(0x1C),
+    'VK_CONTROL': RdpScanCode(0x1D),
+    'VK_LCONTROL': RdpScanCode(0x1D),
+    'VK_RCONTROL': RdpScanCode(0x1D, true),
+    'VK_A': RdpScanCode(0x1E),
+    'VK_S': RdpScanCode(0x1F),
+    'VK_D': RdpScanCode(0x20),
+    'VK_F': RdpScanCode(0x21),
+    'VK_G': RdpScanCode(0x22),
+    'VK_H': RdpScanCode(0x23),
+    'VK_J': RdpScanCode(0x24),
+    'VK_K': RdpScanCode(0x25),
+    'VK_L': RdpScanCode(0x26),
+    'VK_OEM_1': RdpScanCode(0x27),
+    'VK_OEM_7': RdpScanCode(0x28),
+    'VK_OEM_3': RdpScanCode(0x29),
+    'VK_SHIFT': RdpScanCode(0x2A),
+    'VK_LSHIFT': RdpScanCode(0x2A),
+    'VK_RSHIFT': RdpScanCode(0x36),
+    'VK_OEM_5': RdpScanCode(0x2B),
+    'VK_Z': RdpScanCode(0x2C),
+    'VK_X': RdpScanCode(0x2D),
+    'VK_C': RdpScanCode(0x2E),
+    'VK_V': RdpScanCode(0x2F),
+    'VK_B': RdpScanCode(0x30),
+    'VK_N': RdpScanCode(0x31),
+    'VK_M': RdpScanCode(0x32),
+    'VK_OEM_COMMA': RdpScanCode(0x33),
+    'VK_OEM_PERIOD': RdpScanCode(0x34),
+    'VK_OEM_2': RdpScanCode(0x35),
+    'VK_MENU': RdpScanCode(0x38),
+    'VK_ALT': RdpScanCode(0x38),
+    'VK_LMENU': RdpScanCode(0x38),
+    'VK_RMENU': RdpScanCode(0x38, true),
+    'VK_SPACE': RdpScanCode(0x39),
+    'VK_CAPITAL': RdpScanCode(0x3A),
+    'VK_F1': RdpScanCode(0x3B),
+    'VK_F2': RdpScanCode(0x3C),
+    'VK_F3': RdpScanCode(0x3D),
+    'VK_F4': RdpScanCode(0x3E),
+    'VK_F5': RdpScanCode(0x3F),
+    'VK_F6': RdpScanCode(0x40),
+    'VK_F7': RdpScanCode(0x41),
+    'VK_F8': RdpScanCode(0x42),
+    'VK_F9': RdpScanCode(0x43),
+    'VK_F10': RdpScanCode(0x44),
+    'VK_F11': RdpScanCode(0x57),
+    'VK_F12': RdpScanCode(0x58),
+    'VK_SNAPSHOT': RdpScanCode(0x37, true),
+    'VK_HOME': RdpScanCode(0x47, true),
+    'VK_UP': RdpScanCode(0x48, true),
+    'VK_PRIOR': RdpScanCode(0x49, true),
+    'VK_LEFT': RdpScanCode(0x4B, true),
+    'VK_RIGHT': RdpScanCode(0x4D, true),
+    'VK_END': RdpScanCode(0x4F, true),
+    'VK_DOWN': RdpScanCode(0x50, true),
+    'VK_NEXT': RdpScanCode(0x51, true),
+    'VK_INSERT': RdpScanCode(0x52, true),
+    'VK_DELETE': RdpScanCode(0x53, true),
+    'VK_LWIN': RdpScanCode(0x5B, true),
+    'VK_RWIN': RdpScanCode(0x5C, true),
+    'VK_WIN': RdpScanCode(0x5B, true),
+    'VK_APPS': RdpScanCode(0x5D, true),
+  };
+}
