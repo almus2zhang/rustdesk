@@ -174,8 +174,13 @@ class RdpProfile {
         h = screenPhysH;
         break;
     }
+    if (h > 2560) {
+      final ratio = 2560.0 / h;
+      w = (w * ratio).round();
+      h = 2560;
+    }
     w = (w.clamp(640, 4096) ~/ 4) * 4;
-    h = (h.clamp(480, 4096) ~/ 4) * 4;
+    h = (h.clamp(480, 2560) ~/ 4) * 4;
     return (w < 640 ? 640 : w, h < 480 ? 480 : h);
   }
 }
@@ -380,8 +385,15 @@ class RdpManager {
 
   Future<void> updateResolution(int width, int height, {int? dpiScale}) async {
     if (!isActive.value || kIsWeb || !Platform.isAndroid) return;
-    final w = (width.clamp(640, 4096) ~/ 4) * 4;
-    final h = (height.clamp(480, 4096) ~/ 4) * 4;
+    var tw = width;
+    var th = height;
+    if (th > 2560) {
+      final ratio = 2560.0 / th;
+      tw = (tw * ratio).round();
+      th = 2560;
+    }
+    final w = (tw.clamp(640, 4096) ~/ 4) * 4;
+    final h = (th.clamp(480, 2560) ~/ 4) * 4;
     final dpi = (dpiScale ?? activeProfile.value?.dpiScale ?? 200).clamp(100, 500);
     if (dpiScale != null && activeProfile.value != null) {
       activeProfile.value = activeProfile.value!.copyWith(dpiScale: dpi);
@@ -401,7 +413,7 @@ class RdpManager {
   void sendMouseEvent(int flags, int x, int y) {
     if (!isActive.value || kIsWeb || !Platform.isAndroid) return;
     final cx = x.clamp(0, (desktopWidth.value - 1).clamp(0, 4096));
-    final cy = y.clamp(0, (desktopHeight.value - 1).clamp(0, 4096));
+    final cy = y.clamp(0, (desktopHeight.value - 1).clamp(0, 2560));
     cursorX.value = cx.toDouble();
     cursorY.value = cy.toDouble();
     _channel.invokeMethod('sendMouseEvent', {
@@ -414,7 +426,7 @@ class RdpManager {
   void sendWheelEvent(bool horizontal, int steps, int x, int y) {
     if (!isActive.value || steps == 0 || kIsWeb || !Platform.isAndroid) return;
     final cx = x.clamp(0, (desktopWidth.value - 1).clamp(0, 4096));
-    final cy = y.clamp(0, (desktopHeight.value - 1).clamp(0, 4096));
+    final cy = y.clamp(0, (desktopHeight.value - 1).clamp(0, 2560));
     _channel.invokeMethod('sendWheelEvent', {
       'horizontal': horizontal,
       'steps': steps,

@@ -1682,7 +1682,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           return const Offstage();
                         }(),
                   _showGestureHelp ? getGestureHelp() : const Offstage(),
-                  gFFI.ffiModel.pi.isSet.isFalse
+                  !isRdp && gFFI.ffiModel.pi.isSet.isFalse
                       ? emptyOverlay(MyTheme.canvasColor)
                       : const Offstage(),
                 ],
