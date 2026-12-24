@@ -61,6 +61,7 @@ class FreeRdpBridge(private val callback: RdpNativeCallback) {
         clipboardSync: Boolean = true,
         clipboardScope: Int = 0,
         audioMode: Int = 0,
+        audioCapture: Boolean = false,
         nlaEnabled: Boolean = true,
         ignoreCert: Boolean = true
     ): Boolean {
@@ -88,6 +89,7 @@ class FreeRdpBridge(private val callback: RdpNativeCallback) {
             clipboardSync = clipboardSync,
             clipboardScope = clipboardScope,
             audioMode = audioMode,
+            audioCapture = audioCapture,
             nlaEnabled = nlaEnabled,
             ignoreCert = ignoreCert
         )
@@ -172,6 +174,7 @@ class FreeRdpBridge(private val callback: RdpNativeCallback) {
         clipboardSync: Boolean,
         clipboardScope: Int,
         audioMode: Int,
+        audioCapture: Boolean,
         nlaEnabled: Boolean,
         ignoreCert: Boolean
     ): Boolean

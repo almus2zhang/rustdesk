@@ -1,10 +1,15 @@
 package com.carriez.flutter_hbb.rdp
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -125,6 +130,20 @@ class RdpPlatformController(
                 bridge?.sendClipboardText(text)
                 result.success(null)
             }
+            "requestMicPermission" -> {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted && context is Activity) {
+                    ActivityCompat.requestPermissions(
+                        context,
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        20261
+                    )
+                }
+                result.success(granted)
+            }
             else -> result.notImplemented()
         }
     }
@@ -147,6 +166,19 @@ class RdpPlatformController(
         val graphicsMode = call.argument<Int>("graphicsMode") ?: 0
         val bandwidthProfile = call.argument<Int>("bandwidthProfile") ?: 0
         val clipboardSync = call.argument<Boolean>("clipboardSync") ?: true
+        val wantAudioCapture = call.argument<Boolean>("audioCapture") ?: false
+        val hasMicPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (wantAudioCapture && !hasMicPerm && context is Activity) {
+            ActivityCompat.requestPermissions(
+                context,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                20261
+            )
+        }
+        val audioCapture = wantAudioCapture && hasMicPerm
         val nlaEnabled = call.argument<Boolean>("nlaEnabled") ?: true
         val ignoreCert = call.argument<Boolean>("ignoreCert") ?: true
 
@@ -194,6 +226,7 @@ class RdpPlatformController(
                     graphicsMode = graphicsMode,
                     bandwidthProfile = bandwidthProfile,
                     clipboardSync = clipboardSync,
+                    audioCapture = audioCapture,
                     nlaEnabled = nlaEnabled,
                     ignoreCert = ignoreCert
                 )

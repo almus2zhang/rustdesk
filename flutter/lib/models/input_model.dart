@@ -1941,12 +1941,10 @@ class InputModel {
   void _sendRdpMouseFromPeerEvt(Map<String, dynamic> evt) {
     final type = (evt['type'] ?? '').toString();
     final buttons = (evt['buttons'] ?? '').toString();
-    final x = int.tryParse('${evt['x']}') ??
-        (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
-    final y = int.tryParse('${evt['y']}') ??
-        (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
-    parent.target?.cursorModel.moveLocal(x.toDouble(), y.toDouble());
     if (type == 'down' || type == 'up') {
+      // processEventToPeer hardcodes x='0', y='0' for down/up events; use current cursor position
+      final cx = (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
+      final cy = (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
       int btnFlag = RdpManager.ptrFlagsButton1;
       if (buttons == 'right') {
         btnFlag = RdpManager.ptrFlagsButton2;
@@ -1954,8 +1952,13 @@ class InputModel {
         btnFlag = RdpManager.ptrFlagsButton3;
       }
       final flags = (type == 'down') ? (RdpManager.ptrFlagsDown | btnFlag) : btnFlag;
-      RdpManager.instance.sendMouseEvent(flags, x, y);
+      RdpManager.instance.sendMouseEvent(flags, cx, cy);
     } else {
+      final x = int.tryParse('${evt['x']}') ??
+          (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
+      final y = int.tryParse('${evt['y']}') ??
+          (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
+      parent.target?.cursorModel.moveLocal(x.toDouble(), y.toDouble());
       RdpManager.instance.sendMouseEvent(RdpManager.ptrFlagsMove, x, y);
     }
   }

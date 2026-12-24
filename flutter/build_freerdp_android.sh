@@ -89,7 +89,9 @@ cmake -S "$WORK_DIR/FreeRDP" -B "$WORK_DIR/freerdp-build-$ABI" -G Ninja \
   -DWITH_OSS=OFF \
   -DWITH_CHANNEL_DISP=ON \
   -DWITH_CHANNEL_CLIPRDR=ON \
-  -DWITH_CHANNEL_RDPSND=ON
+  -DWITH_CHANNEL_RDPSND=ON \
+  -DWITH_CHANNEL_AUDIN=ON \
+  -DWITH_OPENSLES=ON
 
 cmake --build "$WORK_DIR/freerdp-build-$ABI" -j"$(nproc)"
 cmake --install "$WORK_DIR/freerdp-build-$ABI"

@@ -33,6 +33,7 @@ class RdpProfile {
   final int graphicsMode;
   final bool ignoreCert;
   final bool nlaEnabled;
+  final bool enableMic;
   final bool isFavorite;
 
   const RdpProfile({
@@ -53,6 +54,7 @@ class RdpProfile {
     this.graphicsMode = 0,
     this.ignoreCert = true,
     this.nlaEnabled = true,
+    this.enableMic = false,
     this.isFavorite = false,
   });
 
@@ -110,6 +112,7 @@ class RdpProfile {
     int? graphicsMode,
     bool? ignoreCert,
     bool? nlaEnabled,
+    bool? enableMic,
     bool? isFavorite,
   }) {
     return RdpProfile(
@@ -130,6 +133,7 @@ class RdpProfile {
       graphicsMode: graphicsMode ?? this.graphicsMode,
       ignoreCert: ignoreCert ?? this.ignoreCert,
       nlaEnabled: nlaEnabled ?? this.nlaEnabled,
+      enableMic: enableMic ?? this.enableMic,
       isFavorite: isFavorite ?? this.isFavorite,
     );
   }
@@ -152,6 +156,7 @@ class RdpProfile {
         'graphicsMode': graphicsMode,
         'ignoreCert': ignoreCert,
         'nlaEnabled': nlaEnabled,
+        'enableMic': enableMic,
         'isFavorite': isFavorite,
       };
 
@@ -185,6 +190,7 @@ class RdpProfile {
             : int.tryParse('${json['graphicsMode']}') ?? 0,
         ignoreCert: json['ignoreCert'] != false,
         nlaEnabled: json['nlaEnabled'] != false,
+        enableMic: json['enableMic'] == true,
         isFavorite: json['isFavorite'] == true,
       );
 
@@ -396,6 +402,7 @@ class RdpManager {
     final dpiStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_dpi_scale');
     final gfxStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_graphics_mode');
     final ignoreCertStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_ignore_cert');
+    final enableMicStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_enable_mic');
 
     return RdpProfile(
       id: 'peer:$peerId',
@@ -414,6 +421,7 @@ class RdpManager {
       dpiScale: int.tryParse(dpiStr) ?? 200,
       graphicsMode: int.tryParse(gfxStr) ?? 0,
       ignoreCert: ignoreCertStr != 'N',
+      enableMic: enableMicStr == 'Y',
     );
   }
 
@@ -436,7 +444,18 @@ class RdpManager {
     await bind.mainSetPeerOption(id: peerId, key: 'rdp_graphics_mode', value: '${p.graphicsMode}');
     await bind.mainSetPeerOption(
         id: peerId, key: 'rdp_ignore_cert', value: p.ignoreCert ? 'Y' : 'N');
+    await bind.mainSetPeerOption(
+        id: peerId, key: 'rdp_enable_mic', value: p.enableMic ? 'Y' : 'N');
     peerRdpRevision.value++;
+  }
+
+  Future<bool> requestMicPermission() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('requestMicPermission') ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> connect(
@@ -472,6 +491,7 @@ class RdpManager {
         'graphicsMode': profile.graphicsMode,
         'bandwidthProfile': 0,
         'clipboardSync': true,
+        'audioCapture': profile.enableMic,
         'nlaEnabled': profile.nlaEnabled,
         'ignoreCert': profile.ignoreCert,
       });

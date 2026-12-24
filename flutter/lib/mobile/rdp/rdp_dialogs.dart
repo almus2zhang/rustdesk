@@ -69,6 +69,7 @@ Future<RdpDialogResult?> showRdpConfigDialog(
   int dpiScale = initial.dpiScale;
   int graphicsMode = initial.graphicsMode;
   bool ignoreCert = initial.ignoreCert;
+  bool enableMic = initial.enableMic;
   bool obscurePass = true;
 
   const dpiOptions = [100, 125, 150, 175, 200, 225, 250, 300];
@@ -106,6 +107,7 @@ Future<RdpDialogResult?> showRdpConfigDialog(
               dpiScale: dpiScale,
               graphicsMode: graphicsMode,
               ignoreCert: ignoreCert,
+              enableMic: enableMic,
             );
           }
 
@@ -252,6 +254,19 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                     ],
                     onChanged: (v) {
                       if (v != null) setState(() => graphicsMode = v);
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('启用本地麦克风 (录音到远端)'),
+                    subtitle: const Text('仅在 RDP 会话内生效，不影响 RustDesk 语音'),
+                    value: enableMic,
+                    onChanged: (v) async {
+                      setState(() => enableMic = v);
+                      if (v) {
+                        await RdpManager.instance.requestMicPermission();
+                      }
                     },
                   ),
                   SwitchListTile(

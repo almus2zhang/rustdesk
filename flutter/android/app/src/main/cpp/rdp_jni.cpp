@@ -1429,6 +1429,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
         jboolean fontSmoothing, jboolean showWallpaper,
         jboolean fullWindowDrag, jboolean menuAnimations,
         jboolean clipboardSync, jint clipboardScope, jint audioMode,
+        jboolean audioCapture,
         jboolean nlaEnabled, jboolean ignoreCert) {
     auto* ctx = reinterpret_cast<RdpContextHolder*>(handle);
     if (!ctx) return JNI_FALSE;
@@ -1583,6 +1584,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
 
     freerdp_settings_set_bool(settings, FreeRDP_AudioPlayback, audioMode == 0);
     freerdp_settings_set_bool(settings, FreeRDP_RemoteConsoleAudio, audioMode == 1);
+    freerdp_settings_set_bool(settings, FreeRDP_AudioCapture, audioCapture ? TRUE : FALSE);
 
     freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_MultiTouchInput, TRUE);
