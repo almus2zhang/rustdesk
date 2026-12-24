@@ -34,6 +34,10 @@ class AviRdpLocalProxy(
     private var acceptThread: Thread? = null
     private val activeSockets = CopyOnWriteArrayList<Socket>()
 
+    @Volatile
+    var lastError: String? = null
+        private set
+
     val localPort: Int
         get() = serverSocket?.localPort ?: 0
 
@@ -169,6 +173,7 @@ class AviRdpLocalProxy(
                     }
                 } catch (e: Throwable) {
                     if (running.get()) {
+                        lastError = "down: ${e.javaClass.simpleName}: ${e.message}"
                         Log.d(TAG, "AVI downlink closed (sid=$sid): ${e.message}")
                     }
                 } finally {
@@ -228,6 +233,7 @@ class AviRdpLocalProxy(
             downThread.interrupt()
         } catch (e: Throwable) {
             if (running.get()) {
+                lastError = "up: ${e.javaClass.simpleName}: ${e.message}"
                 Log.w(TAG, "AVI RDP proxy connection error: ${e.message}")
             }
         } finally {

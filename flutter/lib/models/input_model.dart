@@ -735,6 +735,10 @@ class InputModel {
   KeyEventResult handleRawKeyEvent(RawKeyEvent e) {
     if (isViewOnly) return KeyEventResult.handled;
     if (isViewCamera) return KeyEventResult.handled;
+    if (RdpManager.instance.isActive.value) {
+      RdpManager.instance.sendRawPhysicalKeyEvent(e);
+      return KeyEventResult.handled;
+    }
     if (!isInputSourceFlutter) {
       if (isDesktop) {
         return KeyEventResult.handled;
@@ -820,6 +824,10 @@ class InputModel {
   KeyEventResult handleKeyEvent(KeyEvent e) {
     if (isViewOnly) return KeyEventResult.handled;
     if (isViewCamera) return KeyEventResult.handled;
+    if (RdpManager.instance.isActive.value) {
+      RdpManager.instance.sendPhysicalKeyEvent(e);
+      return KeyEventResult.handled;
+    }
     if (!isInputSourceFlutter) {
       if (isDesktop) {
         return KeyEventResult.handled;
@@ -1737,9 +1745,16 @@ class InputModel {
       } else if (dy < 0) {
         dy = accel;
       }
-      bind.sessionSendMouse(
-          sessionId: sessionId,
-          msg: '{"type": "wheel", "x": "$dx", "y": "$dy"}');
+      if (RdpManager.instance.isActive.value) {
+        final cx = (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
+        final cy = (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
+        if (dy != 0) RdpManager.instance.sendWheelEvent(false, dy, cx, cy);
+        if (dx != 0) RdpManager.instance.sendWheelEvent(true, dx, cx, cy);
+      } else {
+        bind.sessionSendMouse(
+            sessionId: sessionId,
+            msg: '{"type": "wheel", "x": "$dx", "y": "$dy"}');
+      }
     }
   }
 
@@ -1923,6 +1938,28 @@ class InputModel {
     return evt;
   }
 
+  void _sendRdpMouseFromPeerEvt(Map<String, dynamic> evt) {
+    final type = (evt['type'] ?? '').toString();
+    final buttons = (evt['buttons'] ?? '').toString();
+    final x = int.tryParse('${evt['x']}') ??
+        (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
+    final y = int.tryParse('${evt['y']}') ??
+        (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
+    parent.target?.cursorModel.moveLocal(x.toDouble(), y.toDouble());
+    if (type == 'down' || type == 'up') {
+      int btnFlag = RdpManager.ptrFlagsButton1;
+      if (buttons == 'right') {
+        btnFlag = RdpManager.ptrFlagsButton2;
+      } else if (buttons == 'wheel') {
+        btnFlag = RdpManager.ptrFlagsButton3;
+      }
+      final flags = (type == 'down') ? (RdpManager.ptrFlagsDown | btnFlag) : btnFlag;
+      RdpManager.instance.sendMouseEvent(flags, x, y);
+    } else {
+      RdpManager.instance.sendMouseEvent(RdpManager.ptrFlagsMove, x, y);
+    }
+  }
+
   Map<String, dynamic>? handleMouse(
     Map<String, dynamic> evt,
     Offset offset, {
@@ -1933,8 +1970,12 @@ class InputModel {
     final evtToPeer = processEventToPeer(evt, offset,
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
-      bind.sessionSendMouse(
-          sessionId: sessionId, msg: json.encode(modify(evtToPeer)));
+      if (RdpManager.instance.isActive.value) {
+        _sendRdpMouseFromPeerEvt(evtToPeer);
+      } else {
+        bind.sessionSendMouse(
+            sessionId: sessionId, msg: json.encode(modify(evtToPeer)));
+      }
     }
     return evtToPeer;
   }

@@ -4899,14 +4899,15 @@ class CursorModel with ChangeNotifier {
       return;
     }
     _rdpCursorHidden = false;
+    final rgbaCopy = Uint8List.fromList(rgba);
     final image =
-        await img.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888);
+        await img.decodeImageFromPixels(rgbaCopy, w, h, ui.PixelFormat.rgba8888);
     if (image == null) return;
     final id = 'rdp_${w}_${h}_${hotX}_$hotY';
     final imgOrigin = img2.Image.fromBytes(
       width: w,
       height: h,
-      bytes: rgba.buffer,
+      bytes: rgbaCopy.buffer,
       order: img2.ChannelOrder.rgba,
     );
     final cache = CursorData(
@@ -4914,7 +4915,7 @@ class CursorModel with ChangeNotifier {
       id: id,
       image: imgOrigin,
       scale: 1.0,
-      data: rgba,
+      data: rgbaCopy,
       hotxOrigin: hotX.toDouble(),
       hotyOrigin: hotY.toDouble(),
       width: w,

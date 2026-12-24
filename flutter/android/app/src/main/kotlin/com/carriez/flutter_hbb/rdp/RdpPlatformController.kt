@@ -257,8 +257,14 @@ class RdpPlatformController(
     }
 
     override fun onConnectionStateChanged(state: Int, message: String) {
+        val fullMsg = if (state == 3) {
+            val aviErr = aviProxy?.lastError
+            if (!aviErr.isNullOrEmpty()) "$message\n[AVI: $aviErr]" else message
+        } else {
+            message
+        }
         mainHandler.post {
-            channel.invokeMethod("onStateChanged", mapOf("state" to state, "message" to message))
+            channel.invokeMethod("onStateChanged", mapOf("state" to state, "message" to fullMsg))
         }
     }
 

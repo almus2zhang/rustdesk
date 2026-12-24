@@ -615,6 +615,131 @@ class RdpManager {
     }
   }
 
+  void sendPhysicalKeyEvent(KeyEvent e) {
+    if (!isActive.value) return;
+    final isDown = e is KeyDownEvent || e is KeyRepeatEvent;
+    final sc = logicalKeyToScanCode(e.logicalKey);
+    if (sc != null) {
+      sendKeyEvent(isDown, sc.code, extended: sc.extended);
+      return;
+    }
+    final ch = e.character;
+    if (isDown && ch != null && ch.isNotEmpty) {
+      sendUnicodeText(ch);
+    }
+  }
+
+  void sendRawPhysicalKeyEvent(RawKeyEvent e) {
+    if (!isActive.value) return;
+    final isDown = e is RawKeyDownEvent;
+    final sc = logicalKeyToScanCode(e.logicalKey);
+    if (sc != null) {
+      sendKeyEvent(isDown, sc.code, extended: sc.extended);
+      return;
+    }
+    final ch = e.character;
+    if (isDown && ch != null && ch.isNotEmpty) {
+      sendUnicodeText(ch);
+    }
+  }
+
+  static RdpScanCode? logicalKeyToScanCode(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.escape) return const RdpScanCode(0x01);
+    if (key == LogicalKeyboardKey.digit1) return const RdpScanCode(0x02);
+    if (key == LogicalKeyboardKey.digit2) return const RdpScanCode(0x03);
+    if (key == LogicalKeyboardKey.digit3) return const RdpScanCode(0x04);
+    if (key == LogicalKeyboardKey.digit4) return const RdpScanCode(0x05);
+    if (key == LogicalKeyboardKey.digit5) return const RdpScanCode(0x06);
+    if (key == LogicalKeyboardKey.digit6) return const RdpScanCode(0x07);
+    if (key == LogicalKeyboardKey.digit7) return const RdpScanCode(0x08);
+    if (key == LogicalKeyboardKey.digit8) return const RdpScanCode(0x09);
+    if (key == LogicalKeyboardKey.digit9) return const RdpScanCode(0x0A);
+    if (key == LogicalKeyboardKey.digit0) return const RdpScanCode(0x0B);
+    if (key == LogicalKeyboardKey.minus) return const RdpScanCode(0x0C);
+    if (key == LogicalKeyboardKey.equal) return const RdpScanCode(0x0D);
+    if (key == LogicalKeyboardKey.backspace) return const RdpScanCode(0x0E);
+    if (key == LogicalKeyboardKey.tab) return const RdpScanCode(0x0F);
+    if (key == LogicalKeyboardKey.keyQ) return const RdpScanCode(0x10);
+    if (key == LogicalKeyboardKey.keyW) return const RdpScanCode(0x11);
+    if (key == LogicalKeyboardKey.keyE) return const RdpScanCode(0x12);
+    if (key == LogicalKeyboardKey.keyR) return const RdpScanCode(0x13);
+    if (key == LogicalKeyboardKey.keyT) return const RdpScanCode(0x14);
+    if (key == LogicalKeyboardKey.keyY) return const RdpScanCode(0x15);
+    if (key == LogicalKeyboardKey.keyU) return const RdpScanCode(0x16);
+    if (key == LogicalKeyboardKey.keyI) return const RdpScanCode(0x17);
+    if (key == LogicalKeyboardKey.keyO) return const RdpScanCode(0x18);
+    if (key == LogicalKeyboardKey.keyP) return const RdpScanCode(0x19);
+    if (key == LogicalKeyboardKey.bracketLeft) return const RdpScanCode(0x1A);
+    if (key == LogicalKeyboardKey.bracketRight) return const RdpScanCode(0x1B);
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      return RdpScanCode(0x1C, key == LogicalKeyboardKey.numpadEnter);
+    }
+    if (key == LogicalKeyboardKey.controlLeft) return const RdpScanCode(0x1D);
+    if (key == LogicalKeyboardKey.controlRight) return const RdpScanCode(0x1D, true);
+    if (key == LogicalKeyboardKey.keyA) return const RdpScanCode(0x1E);
+    if (key == LogicalKeyboardKey.keyS) return const RdpScanCode(0x1F);
+    if (key == LogicalKeyboardKey.keyD) return const RdpScanCode(0x20);
+    if (key == LogicalKeyboardKey.keyF) return const RdpScanCode(0x21);
+    if (key == LogicalKeyboardKey.keyG) return const RdpScanCode(0x22);
+    if (key == LogicalKeyboardKey.keyH) return const RdpScanCode(0x23);
+    if (key == LogicalKeyboardKey.keyJ) return const RdpScanCode(0x24);
+    if (key == LogicalKeyboardKey.keyK) return const RdpScanCode(0x25);
+    if (key == LogicalKeyboardKey.keyL) return const RdpScanCode(0x26);
+    if (key == LogicalKeyboardKey.semicolon) return const RdpScanCode(0x27);
+    if (key == LogicalKeyboardKey.quoteSingle) return const RdpScanCode(0x28);
+    if (key == LogicalKeyboardKey.backquote) return const RdpScanCode(0x29);
+    if (key == LogicalKeyboardKey.shiftLeft) return const RdpScanCode(0x2A);
+    if (key == LogicalKeyboardKey.backslash) return const RdpScanCode(0x2B);
+    if (key == LogicalKeyboardKey.keyZ) return const RdpScanCode(0x2C);
+    if (key == LogicalKeyboardKey.keyX) return const RdpScanCode(0x2D);
+    if (key == LogicalKeyboardKey.keyC) return const RdpScanCode(0x2E);
+    if (key == LogicalKeyboardKey.keyV) return const RdpScanCode(0x2F);
+    if (key == LogicalKeyboardKey.keyB) return const RdpScanCode(0x30);
+    if (key == LogicalKeyboardKey.keyN) return const RdpScanCode(0x31);
+    if (key == LogicalKeyboardKey.keyM) return const RdpScanCode(0x32);
+    if (key == LogicalKeyboardKey.comma) return const RdpScanCode(0x33);
+    if (key == LogicalKeyboardKey.period) return const RdpScanCode(0x34);
+    if (key == LogicalKeyboardKey.slash) return const RdpScanCode(0x35);
+    if (key == LogicalKeyboardKey.shiftRight) return const RdpScanCode(0x36);
+    if (key == LogicalKeyboardKey.altLeft) return const RdpScanCode(0x38);
+    if (key == LogicalKeyboardKey.altRight) return const RdpScanCode(0x38, true);
+    if (key == LogicalKeyboardKey.space) return const RdpScanCode(0x39);
+    if (key == LogicalKeyboardKey.capsLock) return const RdpScanCode(0x3A);
+    if (key == LogicalKeyboardKey.f1) return const RdpScanCode(0x3B);
+    if (key == LogicalKeyboardKey.f2) return const RdpScanCode(0x3C);
+    if (key == LogicalKeyboardKey.f3) return const RdpScanCode(0x3D);
+    if (key == LogicalKeyboardKey.f4) return const RdpScanCode(0x3E);
+    if (key == LogicalKeyboardKey.f5) return const RdpScanCode(0x3F);
+    if (key == LogicalKeyboardKey.f6) return const RdpScanCode(0x40);
+    if (key == LogicalKeyboardKey.f7) return const RdpScanCode(0x41);
+    if (key == LogicalKeyboardKey.f8) return const RdpScanCode(0x42);
+    if (key == LogicalKeyboardKey.f9) return const RdpScanCode(0x43);
+    if (key == LogicalKeyboardKey.f10) return const RdpScanCode(0x44);
+    if (key == LogicalKeyboardKey.f11) return const RdpScanCode(0x57);
+    if (key == LogicalKeyboardKey.f12) return const RdpScanCode(0x58);
+    if (key == LogicalKeyboardKey.home) return const RdpScanCode(0x47, true);
+    if (key == LogicalKeyboardKey.arrowUp) return const RdpScanCode(0x48, true);
+    if (key == LogicalKeyboardKey.pageUp) return const RdpScanCode(0x49, true);
+    if (key == LogicalKeyboardKey.arrowLeft) return const RdpScanCode(0x4B, true);
+    if (key == LogicalKeyboardKey.arrowRight) return const RdpScanCode(0x4D, true);
+    if (key == LogicalKeyboardKey.end) return const RdpScanCode(0x4F, true);
+    if (key == LogicalKeyboardKey.arrowDown) return const RdpScanCode(0x50, true);
+    if (key == LogicalKeyboardKey.pageDown) return const RdpScanCode(0x51, true);
+    if (key == LogicalKeyboardKey.insert) return const RdpScanCode(0x52, true);
+    if (key == LogicalKeyboardKey.delete) return const RdpScanCode(0x53, true);
+    if (key == LogicalKeyboardKey.metaLeft || key == LogicalKeyboardKey.superKey) {
+      return const RdpScanCode(0x5B, true);
+    }
+    if (key == LogicalKeyboardKey.metaRight) return const RdpScanCode(0x5C, true);
+    if (key == LogicalKeyboardKey.contextMenu) return const RdpScanCode(0x5D, true);
+    // Fallback by keyLabel for single ASCII letters/digits
+    final label = key.keyLabel.toUpperCase();
+    if (label.length == 1) {
+      return _vkScanMap['VK_$label'];
+    }
+    return null;
+  }
+
   Future<dynamic> _handleNativeCall(MethodCall call) async {
     switch (call.method) {
       case 'onStateChanged':
