@@ -353,6 +353,25 @@ class RdpManager {
     return bind.mainGetPeerOptionSync(id: peerId, key: 'rdp_host').trim().isNotEmpty;
   }
 
+  /// Remembered default connection mode for a dual-config peer:
+  /// `'rdk'` | `'rdp'` | `''` (ask every time).
+  String getPeerPreferredMode(String peerId) {
+    if (peerId.trim().isEmpty || isPureRdpPeerId(peerId)) return '';
+    final v = bind
+        .mainGetPeerOptionSync(id: peerId, key: 'preferred_connect_mode')
+        .trim()
+        .toLowerCase();
+    return (v == 'rdk' || v == 'rdp') ? v : '';
+  }
+
+  Future<void> setPeerPreferredMode(String peerId, String mode) async {
+    if (peerId.trim().isEmpty || isPureRdpPeerId(peerId)) return;
+    final normalized = (mode == 'rdk' || mode == 'rdp') ? mode : '';
+    await bind.mainSetPeerOption(
+        id: peerId, key: 'preferred_connect_mode', value: normalized);
+    peerRdpRevision.value++;
+  }
+
   Future<void> saveLastConnectMeta({
     required String mode, // 'rdp' | 'rustdesk' | 'dual'
     required String targetId,

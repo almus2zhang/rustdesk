@@ -133,6 +133,131 @@ class _PeerCardState extends State<_PeerCard>
     return peerTabShowNote(widget.tab) && peer.note.isNotEmpty;
   }
 
+  Future<void> _connectRdkDirect(Peer peer) async {
+    RdpManager.instance.saveLastConnectMeta(
+      mode: RdpManager.instance.hasPeerRdpConfig(peer.id) ? 'dual' : 'rustdesk',
+      targetId: peer.id,
+      displayAddress: peer.id,
+    );
+    connectInPeerTab(context, peer, widget.tab);
+  }
+
+  Future<void> _connectRdpDirect(Peer peer) async {
+    if (RdpManager.isPureRdpPeerId(peer.id)) {
+      final profile = RdpManager.instance.findSavedProfileByPeerId(peer.id);
+      if (profile != null) {
+        await connectAndroidRdp(context, profile);
+      }
+      return;
+    }
+    final profile = await RdpManager.instance.loadPeerRdpProfile(
+      peer.id,
+      defaultName: peer.alias.isNotEmpty ? peer.alias : peer.hostname,
+    );
+    if (context.mounted) {
+      await connectAndroidRdp(context, profile, peerId: peer.id);
+    }
+  }
+
+  Widget _buildModeButton({
+    required String label,
+    required Color activeColor,
+    required bool enabled,
+    required VoidCallback onTap,
+    bool onColoredBg = false,
+    double? minWidth,
+  }) {
+    final BoxDecoration deco;
+    final TextStyle textStyle;
+    if (onColoredBg) {
+      deco = BoxDecoration(
+        color: enabled ? activeColor : Colors.black.withOpacity(0.22),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: enabled ? Colors.white54 : Colors.white24,
+          width: 0.8,
+        ),
+      );
+      textStyle = TextStyle(
+        color: enabled ? Colors.white : Colors.white38,
+        fontSize: 11,
+        fontWeight: FontWeight.bold,
+      );
+    } else {
+      deco = BoxDecoration(
+        color: enabled
+            ? activeColor.withOpacity(0.14)
+            : Colors.grey.withOpacity(0.10),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: enabled ? activeColor : Colors.grey.withOpacity(0.32),
+          width: 0.8,
+        ),
+      );
+      textStyle = TextStyle(
+        color: enabled ? activeColor : Colors.grey.withOpacity(0.55),
+        fontSize: 11,
+        fontWeight: FontWeight.bold,
+      );
+    }
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: enabled ? onTap : () {},
+      child: Container(
+        constraints: minWidth != null ? BoxConstraints(minWidth: minWidth) : null,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: deco,
+        child: Text(label, style: textStyle),
+      ),
+    );
+  }
+
+  Widget _buildDualModeButtons(Peer peer,
+      {required bool vertical, bool onColoredBg = false}) {
+    return Obx(() {
+      RdpManager.instance.peerRdpRevision.value;
+      final isPureRdp = RdpManager.isPureRdpPeerId(peer.id);
+      final hasRdk = !isPureRdp;
+      final hasRdp = isPureRdp || RdpManager.instance.hasPeerRdpConfig(peer.id);
+      final rdkBtn = _buildModeButton(
+        label: 'RDK',
+        activeColor: Colors.teal.shade600,
+        enabled: hasRdk,
+        onTap: () => _connectRdkDirect(peer),
+        onColoredBg: onColoredBg,
+        minWidth: vertical ? 50 : 38,
+      );
+      final rdpBtn = _buildModeButton(
+        label: 'RDP',
+        activeColor: Colors.blue.shade700,
+        enabled: hasRdp,
+        onTap: () => _connectRdpDirect(peer),
+        onColoredBg: onColoredBg,
+        minWidth: vertical ? 50 : 38,
+      );
+      if (vertical) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            rdkBtn,
+            const SizedBox(height: 6),
+            rdpBtn,
+          ],
+        );
+      }
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          rdkBtn,
+          const SizedBox(width: 4),
+          rdpBtn,
+        ],
+      );
+    });
+  }
+
   makeChild(bool isPortrait, Peer peer) {
     final name = hideUsernameOnCard == true
         ? peer.hostname
@@ -257,50 +382,11 @@ class _PeerCardState extends State<_PeerCard>
                     ],
                   ).marginOnly(top: 2),
                 ),
-                if (isAndroid && !RdpManager.isPureRdpPeerId(peer.id))
-                  Obx(() {
-                    RdpManager.instance.peerRdpRevision.value;
-                    if (!RdpManager.instance.hasPeerRdpConfig(peer.id)) {
-                      return const SizedBox.shrink();
-                    }
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(5),
-                        onTap: () async {
-                          final profile = await RdpManager.instance
-                              .loadPeerRdpProfile(
-                            peer.id,
-                            defaultName: peer.alias.isNotEmpty
-                                ? peer.alias
-                                : peer.hostname,
-                          );
-                          if (context.mounted) {
-                            await connectAndroidRdp(context, profile,
-                                peerId: peer.id);
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: Colors.blue.withOpacity(0.14),
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(
-                                color: Colors.blue.shade600, width: 0.8),
-                          ),
-                          child: Text(
-                            'RDP',
-                            style: TextStyle(
-                              color: Colors.blue.shade700,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
+                if (isAndroid)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: _buildDualModeButtons(peer, vertical: false),
+                  ),
                 isPortrait
                     ? checkBoxOrActionMorePortrait(peer)
                     : checkBoxOrActionMoreLandscape(peer, isTile: true),
@@ -378,11 +464,31 @@ class _PeerCardState extends State<_PeerCard>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.center,
                             children: [
-                              Container(
-                                padding: const EdgeInsets.all(6),
-                                child:
-                                    getPlatformImage(peer.platform, size: 60),
-                              ),
+                              if (isAndroid)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceEvenly,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.center,
+                                    children: [
+                                      getPlatformImage(peer.platform, size: 52),
+                                      _buildDualModeButtons(
+                                        peer,
+                                        vertical: true,
+                                        onColoredBg: true,
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else
+                                Container(
+                                  padding: const EdgeInsets.all(6),
+                                  child:
+                                      getPlatformImage(peer.platform, size: 60),
+                                ),
                               Row(
                                 children: [
                                   Expanded(
@@ -585,18 +691,45 @@ abstract class BasePeerCard extends StatelessWidget {
     return _PeerCard(
       peer: peer,
       tab: tab,
-      connect: (BuildContext context, String id) {
+      connect: (BuildContext context, String id) async {
         if (isAndroid && RdpManager.isPureRdpPeerId(id)) {
           final profile = RdpManager.instance.findSavedProfileByPeerId(id);
           if (profile != null) {
-            connectAndroidRdp(context, profile);
+            await connectAndroidRdp(context, profile);
           }
+          return;
+        }
+        if (isAndroid && RdpManager.instance.hasPeerRdpConfig(id)) {
+          String? mode = RdpManager.instance.getPeerPreferredMode(id);
+          if (mode.isEmpty) {
+            mode = await showDualConnectChoiceDialog(
+              context,
+              title: peer.alias.isNotEmpty ? peer.alias : formatID(id),
+              peerId: id,
+            );
+          }
+          if (mode == null || !context.mounted) return;
+          if (mode == 'rdp') {
+            final profile = await RdpManager.instance.loadPeerRdpProfile(
+              id,
+              defaultName: peer.alias.isNotEmpty ? peer.alias : peer.hostname,
+            );
+            if (context.mounted) {
+              await connectAndroidRdp(context, profile, peerId: id);
+            }
+            return;
+          }
+          RdpManager.instance.saveLastConnectMeta(
+            mode: 'dual',
+            targetId: id,
+            displayAddress: id,
+          );
+          connectInPeerTab(context, peer, tab);
           return;
         }
         if (isAndroid) {
           RdpManager.instance.saveLastConnectMeta(
-            mode:
-                RdpManager.instance.hasPeerRdpConfig(id) ? 'dual' : 'rustdesk',
+            mode: 'rustdesk',
             targetId: id,
             displayAddress: id,
           );
@@ -667,7 +800,24 @@ abstract class BasePeerCard extends StatelessWidget {
             .toList();
       }
     }
-    return (await _buildMenuItems(context))
+    final items = await _buildMenuItems(context);
+    if (isAndroid && RdpManager.instance.hasPeerRdpConfig(peer.id)) {
+      final remembered = RdpManager.instance.getPeerPreferredMode(peer.id);
+      if (remembered.isNotEmpty) {
+        items.add(MenuEntryButton<String>(
+          childBuilder: (TextStyle? style) => Text(
+            '清除默认连接记忆 (${remembered.toUpperCase()})',
+            style: style,
+          ),
+          proc: () async {
+            await RdpManager.instance.setPeerPreferredMode(peer.id, '');
+          },
+          padding: menuPadding,
+          dismissOnClicked: true,
+        ));
+      }
+    }
+    return items
         .map((e) => e.build(
             context,
             const MenuConfig(

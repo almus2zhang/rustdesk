@@ -308,3 +308,90 @@ Future<RdpDialogResult?> showRdpConfigDialog(
     },
   );
 }
+
+/// Choice dialog when tapping a dual-mode (RDK + RDP) peer card directly.
+/// Returns `'rdk'`, `'rdp'`, or `null` if cancelled.
+Future<String?> showDualConnectChoiceDialog(
+  BuildContext context, {
+  required String title,
+  required String peerId,
+}) {
+  bool remember = false;
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) {
+      return StatefulBuilder(
+        builder: (ctx, setState) {
+          Future<void> pick(String mode) async {
+            if (remember) {
+              await RdpManager.instance.setPeerPreferredMode(peerId, mode);
+            }
+            if (ctx.mounted) {
+              Navigator.of(ctx).pop(mode);
+            }
+          }
+
+          return AlertDialog(
+            title: Text('选择连接方式 · $title',
+                style: const TextStyle(fontSize: 16)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.teal.shade600,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: () => pick('rdk'),
+                        child: const Text('RDK',
+                            style: TextStyle(
+                                fontSize: 15, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.blue.shade600,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: () => pick('rdp'),
+                        child: const Text('RDP',
+                            style: TextStyle(
+                                fontSize: 15, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('记住此主机默认方式',
+                      style: TextStyle(fontSize: 13)),
+                  subtitle: const Text('下次点击卡片直接连接，仍可点卡片按钮切换',
+                      style: TextStyle(fontSize: 11)),
+                  value: remember,
+                  onChanged: (v) => setState(() => remember = v ?? false),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(null),
+                child: const Text('取消'),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+}

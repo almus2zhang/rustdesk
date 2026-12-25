@@ -702,49 +702,73 @@ class _ConnectionPageState extends State<ConnectionPage> {
                   // Subscribe to RDP config changes
                   RdpManager.instance.peerRdpRevision.value;
                   RdpManager.instance.savedProfiles.length;
-                  final (showRdp, enableArrow, _, _) = _resolveAddressBarMode();
-                  return Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (showRdp)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 2),
-                          child: TextButton(
-                            style: TextButton.styleFrom(
-                              minimumSize: const Size(44, 40),
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                              backgroundColor: Colors.blue.withOpacity(0.14),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            onPressed: _onRdpAddressBarPressed,
-                            child: Text(
-                              'RDP',
-                              style: TextStyle(
-                                color: Colors.blue.shade700,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
+                  final (enableRdp, enableRdk, _, _) = _resolveAddressBarMode();
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 40),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            backgroundColor: enableRdp
+                                ? Colors.blue.withOpacity(0.16)
+                                : Colors.grey.withOpacity(0.12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                              side: BorderSide(
+                                color: enableRdp
+                                    ? Colors.blue.shade600
+                                    : Colors.grey.withOpacity(0.32),
+                                width: 0.9,
                               ),
                             ),
                           ),
-                        ),
-                      SizedBox(
-                        width: 60,
-                        height: 60,
-                        child: IconButton(
-                          icon: Icon(
-                            Icons.arrow_forward,
-                            color: enableArrow
-                                ? MyTheme.darkGray
-                                : MyTheme.darkGray.withOpacity(0.28),
-                            size: 45,
+                          onPressed: enableRdp ? _onRdpAddressBarPressed : null,
+                          child: Text(
+                            'RDP',
+                            style: TextStyle(
+                              color: enableRdp
+                                  ? Colors.blue.shade700
+                                  : Colors.grey.withOpacity(0.55),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
                           ),
-                          onPressed: enableArrow ? onConnect : null,
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 6),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 40),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            backgroundColor: enableRdk
+                                ? Colors.teal.withOpacity(0.16)
+                                : Colors.grey.withOpacity(0.12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                              side: BorderSide(
+                                color: enableRdk
+                                    ? Colors.teal.shade600
+                                    : Colors.grey.withOpacity(0.32),
+                                width: 0.9,
+                              ),
+                            ),
+                          ),
+                          onPressed: enableRdk ? onConnect : null,
+                          child: Text(
+                            'RDK',
+                            style: TextStyle(
+                              color: enableRdk
+                                  ? Colors.teal.shade700
+                                  : Colors.grey.withOpacity(0.55),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   );
                 })
               else
