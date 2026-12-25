@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -178,6 +179,8 @@ class OtaService {
     downloadStatus.value = '';
   }
 
+  static const MethodChannel _androidChannel = MethodChannel('mChannel');
+
   Future<void> startUpdate() async {
     final info = latestInfo.value;
     if (info == null || isDownloading.value) return;
@@ -201,8 +204,8 @@ class OtaService {
 
     String destPath;
     if (Platform.isAndroid) {
-      final dir = await gFFI.invokeMethod('get_ota_cache_dir');
-      if (dir == null || dir.toString().isEmpty) {
+      final dir = await _androidChannel.invokeMethod<String>('get_ota_cache_dir');
+      if (dir == null || dir.isEmpty) {
         await launchUrl(Uri.parse(targetUrl),
             mode: LaunchMode.externalApplication);
         return;
@@ -240,16 +243,17 @@ class OtaService {
       if (await file.exists()) {
         await file.delete();
       }
-      sink = file.openWrite();
+      final out = file.openWrite();
+      sink = out;
       int received = 0;
       await for (final chunk in resp) {
         if (_cancelRequested) {
-          await sink.close();
+          await out.close();
           sink = null;
           if (await file.exists()) await file.delete();
           return;
         }
-        sink.add(chunk);
+        out.add(chunk);
         received += chunk.length;
         if (total > 0) {
           final p = (received / total).clamp(0.0, 1.0);
@@ -261,18 +265,19 @@ class OtaService {
               '下载中 ${(received / 1048576).toStringAsFixed(1)} MB';
         }
       }
-      await sink.flush();
-      await sink.close();
+      await out.flush();
+      await out.close();
       sink = null;
 
       downloadProgress.value = 1.0;
       downloadStatus.value = '下载完成，正在拉起安装...';
 
       if (Platform.isAndroid) {
-        final res = await gFFI.invokeMethod('install_ota_apk', {'path': destPath});
+        final res = await _androidChannel
+            .invokeMethod<String>('install_ota_apk', {'path': destPath});
         if (res == 'need_permission') {
           downloadStatus.value = '请允许“安装未知应用”后再次点击安装';
-        } else if (res is String && res.startsWith('error:')) {
+        } else if (res != null && res.startsWith('error:')) {
           downloadError.value = res.substring(6);
           downloadStatus.value = '';
         } else {
