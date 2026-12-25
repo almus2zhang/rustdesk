@@ -1958,7 +1958,8 @@ class InputModel {
           (parent.target?.cursorModel.x ?? RdpManager.instance.cursorX.value).toInt();
       final y = int.tryParse('${evt['y']}') ??
           (parent.target?.cursorModel.y ?? RdpManager.instance.cursorY.value).toInt();
-      parent.target?.cursorModel.moveLocal(x.toDouble(), y.toDouble());
+      // handlePointerDevicePos already called canvasModel.updateLocalCursor with screen coords;
+      // do not call cursorModel.moveLocal again with remote coords (would double-divide by scale).
       RdpManager.instance.sendMouseEvent(RdpManager.ptrFlagsMove, x, y);
     }
   }

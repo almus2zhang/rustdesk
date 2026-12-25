@@ -657,16 +657,19 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::SessionChange(param) => {
-                if param.reason == SessionChangeReason::RemoteDisconnect
+                if param.reason == SessionChangeReason::RemoteConnect {
+                    mark_rdp_remote_connect();
+                } else if param.reason == SessionChangeReason::RemoteDisconnect
                     && is_rdp_auto_console()
                 {
                     let sid = param.notification.session_id;
+                    let disconnect_ms = current_unix_ms();
                     log::info!(
-                        "RDP remote disconnect on session {}, restoring to console via tscon",
+                        "RDP remote disconnect on session {}, scheduling console restore via tscon",
                         sid
                     );
                     std::thread::spawn(move || {
-                        restore_rdp_session_to_console(sid);
+                        restore_rdp_session_to_console(sid, disconnect_ms);
                     });
                 }
                 ServiceControlHandlerResult::NoError
@@ -1078,16 +1081,41 @@ pub fn set_share_rdp(enable: bool) {
     run_cmds(cmd, false, "share_rdp").ok();
 }
 
+static LAST_RDP_REMOTE_CONNECT_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn current_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn mark_rdp_remote_connect() {
+    LAST_RDP_REMOTE_CONNECT_MS.store(
+        current_unix_ms(),
+        std::sync::atomic::Ordering::Release,
+    );
+}
+
 pub fn is_rdp_auto_console() -> bool {
     Config::get_option("disable-rdp-auto-console") != "Y"
 }
 
-fn restore_rdp_session_to_console(session_id: u32) {
+fn restore_rdp_session_to_console(session_id: u32, disconnect_ms: u64) {
     if session_id == 0 || session_id == 0xFFFFFFFF {
         return;
     }
-    // Brief delay so termsrv finishes tearing down the RDP transport before reattaching to console.
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Grace window (5s) so transient disconnects (e.g. AVI tunnel reconnect during
+    // Console->RDP --server restart) can reattach before we switch back to console.
+    std::thread::sleep(std::time::Duration::from_millis(5000));
+    if LAST_RDP_REMOTE_CONNECT_MS.load(std::sync::atomic::Ordering::Acquire) >= disconnect_ms {
+        log::info!(
+            "RDP session {} reconnected within grace window, skipping tscon",
+            session_id
+        );
+        return;
+    }
     let mut cmd = std::process::Command::new("tscon.exe");
     cmd.args([&session_id.to_string(), "/dest:console"])
         .creation_flags(CREATE_NO_WINDOW);

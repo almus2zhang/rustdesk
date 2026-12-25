@@ -154,7 +154,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           rdp.connectionState.value = RdpManager.stateConnecting;
           rdp.statusMessage.value =
               'Windows 会话切换中，正在自动重连 AVI 通道 ($_rdpAviRetryCount/2)...';
-          Future.delayed(const Duration(milliseconds: 2500), () {
+          Future.delayed(const Duration(milliseconds: 1500), () {
             if (mounted) {
               _startRdpSession();
             }
