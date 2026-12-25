@@ -352,6 +352,180 @@ pub fn active_web_session_count() -> usize {
     WEB_SESSIONS.lock().unwrap().len()
 }
 
+fn avi_backend_port(public_port: u16) -> u16 {
+    if public_port <= 55000 {
+        public_port + 10000
+    } else {
+        public_port - 10000
+    }
+}
+
+/// Runs in Windows `--service` (Session 0), which never restarts across
+/// Console / LogonUI / RDP / UAC session switches.
+/// - Handles AVI RDP tunnels (`target=rdp`) directly in Session 0 -> `127.0.0.1:<rdp_port>`.
+/// - Transparently forwards all other HTTP/AVI traffic to `--server` on `127.0.0.1:<backend_port>`.
+#[cfg(windows)]
+pub fn start_service_avi_gateway() {
+    static SERVICE_STARTED: Once = Once::new();
+    SERVICE_STARTED.call_once(|| {
+        tokio::spawn(async move {
+            loop {
+                let port = current_web_avi_port();
+                let backend_port = avi_backend_port(port);
+                let addr = SocketAddr::from(([0, 0, 0, 0], port));
+                let listener = match crate::stun_nat::listen_any_reusable(port).await {
+                    Ok(l) => {
+                        log::info!(
+                            "Service AVI gateway listening on http://0.0.0.0:{} (backend 127.0.0.1:{})",
+                            port,
+                            backend_port
+                        );
+                        l
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to bind Service AVI gateway on {}: {}", addr, e);
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        continue;
+                    }
+                };
+                loop {
+                    tokio::select! {
+                        res = listener.accept() => {
+                            match res {
+                                Ok((stream, peer)) => {
+                                    let _ = stream.set_nodelay(true);
+                                    tokio::spawn(async move {
+                                        if let Err(e) = handle_service_gateway_conn(stream, peer, backend_port).await {
+                                            log::debug!("Service AVI gateway conn {} closed: {}", peer, e);
+                                        }
+                                    });
+                                }
+                                Err(e) => {
+                                    log::warn!("Service AVI gateway accept error: {}", e);
+                                    tokio::time::sleep(Duration::from_millis(200)).await;
+                                }
+                            }
+                        }
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                            if current_web_avi_port() != port {
+                                log::info!("Service AVI gateway port changed, rebinding listener");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    });
+}
+
+#[cfg(windows)]
+async fn handle_service_gateway_conn(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    backend_port: u16,
+) -> std::io::Result<()> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp)).await {
+            Ok(Ok(0)) => return Ok(()),
+            Ok(Ok(n)) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+                if buf.len() > 65536 {
+                    return send_http_response(
+                        &mut stream,
+                        "431 Request Header Fields Too Large",
+                        "text/plain",
+                        b"Header too large",
+                    )
+                    .await;
+                }
+            }
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Ok(()),
+        }
+    };
+
+    let header_str = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = header_str.lines();
+    let req_line = lines.next().unwrap_or("");
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_target = parts.next().unwrap_or("/");
+    let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
+
+    // Route AVI RDP tunnels directly inside Session 0 so --server restarts never drop RDP.
+    if method == "GET"
+        && path.starts_with("/t/")
+        && path.ends_with("/live.avi")
+        && parse_query_param(query, "target") == Some("rdp")
+    {
+        let sid = path.trim_start_matches("/t/").trim_end_matches("/live.avi");
+        return handle_tunnel_down_sid(stream, sid, true).await;
+    }
+    if method == "POST"
+        && (path == "/api/t_up" || (path.starts_with("/t/") && path.ends_with("/up.avi")))
+        && parse_query_param(query, "target") == Some("rdp")
+    {
+        let sid = if path == "/api/t_up" {
+            parse_query_param(query, "sid").unwrap_or("").to_owned()
+        } else {
+            path.trim_start_matches("/t/")
+                .trim_end_matches("/up.avi")
+                .to_owned()
+        };
+        let first_seq: u64 = parse_query_param(query, "seq")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let rdp_port: u16 = parse_query_param(query, "rdp_port")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(3389);
+        let mut content_length: usize = 0;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        return handle_tunnel_up_keepalive(
+            None,
+            stream,
+            peer,
+            sid,
+            first_seq,
+            buf[header_end..].to_vec(),
+            content_length,
+            Some(rdp_port),
+        )
+        .await;
+    }
+
+    // All other traffic (Web Client, RustDesk AVI tunnel) -> forward to --server backend.
+    let backend_addr = SocketAddr::from(([127, 0, 0, 1], backend_port));
+    match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(backend_addr)).await {
+        Ok(Ok(mut backend)) => {
+            let _ = backend.set_nodelay(true);
+            backend.write_all(&buf).await?;
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut backend).await;
+            Ok(())
+        }
+        _ => {
+            send_http_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "text/plain",
+                b"Backend server restarting",
+            )
+            .await
+        }
+    }
+}
+
 /// Starts the built-in HTTP `.avi` Web Remote Desktop & tunnel server once.
 pub fn start_web_avi_server(server: crate::server::ServerPtr) {
     STARTED.call_once(|| {
@@ -366,14 +540,32 @@ pub fn start_web_avi_server(server: crate::server::ServerPtr) {
         tokio::spawn(async move {
             loop {
                 let port = current_web_avi_port();
-                let addr = SocketAddr::from(([0, 0, 0, 0], port));
-                let listener = match crate::stun_nat::listen_any_reusable(port).await {
+                #[cfg(windows)]
+                let use_service_gateway =
+                    crate::ipc::connect(200, crate::POSTFIX_SERVICE).await.is_ok();
+                #[cfg(not(windows))]
+                let use_service_gateway = false;
+
+                let (bind_addr_desc, listener_res) = if use_service_gateway {
+                    let bp = avi_backend_port(port);
+                    let addr = SocketAddr::from(([127, 0, 0, 1], bp));
+                    (
+                        format!("http://127.0.0.1:{} (behind service gateway :{})", bp, port),
+                        tokio::net::TcpListener::bind(addr).await,
+                    )
+                } else {
+                    (
+                        format!("http://0.0.0.0:{}", port),
+                        crate::stun_nat::listen_any_reusable(port).await,
+                    )
+                };
+                let listener = match listener_res {
                     Ok(l) => {
-                        log::info!("Web AVI server listening on http://0.0.0.0:{}", port);
+                        log::info!("Web AVI server listening on {}", bind_addr_desc);
                         l
                     }
                     Err(e) => {
-                        log::warn!("Failed to bind Web AVI server on {}: {}", addr, e);
+                        log::warn!("Failed to bind Web AVI server on {}: {}", bind_addr_desc, e);
                         tokio::time::sleep(Duration::from_secs(5)).await;
                         continue;
                     }
@@ -632,7 +824,7 @@ async fn handle_http_conn(
             }
         }
         return handle_tunnel_up_keepalive(
-            server,
+            Some(server),
             stream,
             peer,
             sid,
@@ -893,7 +1085,7 @@ async fn pump_tunnel_up_stream(
 }
 
 async fn handle_tunnel_up_keepalive(
-    server: crate::server::ServerPtr,
+    server: Option<crate::server::ServerPtr>,
     mut up_stream: TcpStream,
     peer: SocketAddr,
     sid: String,
@@ -1036,6 +1228,10 @@ async fn handle_tunnel_up_keepalive(
         return Ok(());
     }
 
+    let Some(server) = server else {
+        TUNNEL_ACTIVE.lock().unwrap().remove(&sid);
+        return Ok(());
+    };
     let channel_stream = crate::common::AviChannelStream::new(Vec::new(), rx_in, tx_out);
     let rustdesk_stream =
         hbb_common::Stream::Tcp(hbb_common::tcp::FramedStream::from(channel_stream, peer));

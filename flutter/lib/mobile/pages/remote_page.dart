@@ -7376,9 +7376,96 @@ void showOptions(
           200);
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
-  final image = gFFI.ffiModel.getConnectionImageText();
-  if (image != null) {
-    displays.add(Padding(padding: const EdgeInsets.only(top: 8), child: image));
+  if (RdpManager.instance.isActive.value) {
+    final rdp = RdpManager.instance;
+    final p = rdp.activeProfile.value;
+    final gfxLabel = switch (p?.graphicsMode ?? 0) {
+      1 => isZh ? '文字锐利 (RFX)' : 'RFX Sharp',
+      2 => isZh ? '流畅视频 (H.264)' : 'H.264 Video',
+      3 => isZh ? '传统兼容 (GDI)' : 'Legacy GDI',
+      _ => isZh ? '智能混合 (AVC444)' : 'AVC444 Hybrid',
+    };
+    final transportLabel = p == null
+        ? 'RDP'
+        : (p.useAviTunnel
+            ? (p.useDnsTxt ? 'AVI 伪装通道 + DNS TXT' : 'AVI 伪装通道')
+            : (p.useDnsTxt ? '直连 + DNS TXT' : 'TCP 直连'));
+    final targetAddr = p == null
+        ? id
+        : (p.useDnsTxt ? p.host : '${p.host}:${p.port}');
+    displays.add(
+      Obx(() => Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(top: 4, bottom: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.primary.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: Theme.of(context).colorScheme.primary.withOpacity(0.25),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.desktop_windows,
+                        size: 16,
+                        color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 6),
+                    Text(
+                      isZh ? 'RDP 连接信息' : 'RDP Connection Info',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: Colors.green.withOpacity(0.16),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        transportLabel,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.green.shade700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${isZh ? '地址' : 'Host'}: $targetAddr',
+                  style: const TextStyle(fontSize: 12),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${isZh ? '分辨率' : 'Resolution'}: ${rdp.desktopWidth.value} × ${rdp.desktopHeight.value}  •  DPI ${p?.dpiScale ?? 200}%',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${isZh ? '图像' : 'Graphics'}: $gfxLabel  •  ${isZh ? '麦克风' : 'Mic'}: ${(p?.enableMic ?? false) ? (isZh ? '已开启' : 'On') : (isZh ? '关闭' : 'Off')}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          )),
+    );
+  } else {
+    final image = gFFI.ffiModel.getConnectionImageText();
+    if (image != null) {
+      displays.add(Padding(padding: const EdgeInsets.only(top: 8), child: image));
+    }
   }
   if (pi.displays.length > 1 && pi.currentDisplay != kAllDisplayValue) {
     final cur = pi.currentDisplay;
