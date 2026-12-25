@@ -539,6 +539,9 @@ class _GeneralState extends State<_General> {
       return _Card(title: 'Service', children: [
         _Button(serviceStop.value ? 'Start' : 'Stop', () {
           () async {
+            if (serviceStop.value) {
+              if (!await showStartServiceSecurityWarning(context)) return;
+            }
             serviceBtnEnabled.value = false;
             await start_service(serviceStop.value);
             // enable the button after 1 second

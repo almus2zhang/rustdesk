@@ -4115,6 +4115,82 @@ void checkUpdate() {
   }
 }
 
+/// Shared red security warning dialog before starting incoming remote service.
+/// Returns `true` only if the user explicitly confirms.
+Future<bool> showStartServiceSecurityWarning(BuildContext context) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => AlertDialog(
+      title: Row(
+        children: [
+          Icon(Icons.warning_amber_rounded,
+              color: Colors.red.shade700, size: 26),
+          const SizedBox(width: 8),
+          Text(
+            '安全风险提示',
+            style: TextStyle(
+              color: Colors.red.shade700,
+              fontWeight: FontWeight.bold,
+              fontSize: 18,
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.red.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.red.shade400, width: 1),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '开启共享服务后，他人连接到本设备即可实时查看您的屏幕、操控本机并获取您的文件。',
+                style: TextStyle(
+                  color: Colors.red.shade800,
+                  fontSize: 14,
+                  height: 1.45,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '• 除非您非常清楚此操作的用途，否则不建议开启。\n• 如果是陌生人或他人引导您开启（如客服、退款、贷款、刷单、公检法等），请立即取消，切勿开启！',
+                style: TextStyle(
+                  color: Colors.red.shade700,
+                  fontSize: 13,
+                  height: 1.5,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: Text(
+            '我已了解风险，继续开启',
+            style: TextStyle(color: Colors.red.shade700),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('取消'),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
 // https://github.com/flutter/flutter/issues/153560#issuecomment-2497160535
 // For TextField, TextFormField
 extension WorkaroundFreezeLinuxMint on Widget {

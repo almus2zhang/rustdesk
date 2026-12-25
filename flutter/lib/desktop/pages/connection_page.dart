@@ -73,6 +73,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
           offstage: !_svcStopped.value,
           child: InkWell(
                   onTap: () async {
+                    if (!await showStartServiceSecurityWarning(context)) return;
                     await start_service(true);
                   },
                   child: Text(translate("Start service"),
