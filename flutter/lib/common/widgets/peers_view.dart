@@ -179,7 +179,7 @@ class _PeersViewState extends State<_PeersView>
   }
 
   List<Peer> _mergedPeersWithRdp(List<Peer> basePeers) {
-    if (!isAndroid) return basePeers;
+    if (!isRdpSupported) return basePeers;
     if (widget.peerTabIndex != PeerTabIndex.recent &&
         widget.peerTabIndex != PeerTabIndex.fav) {
       return basePeers;
@@ -231,7 +231,7 @@ class _PeersViewState extends State<_PeersView>
           }
         }
 
-        if (!isAndroid) {
+        if (!isRdpSupported) {
           return buildContent();
         }
         return Obx(() {
@@ -286,8 +286,8 @@ class _PeersViewState extends State<_PeersView>
                           ? SizedBox(
                               width: 220, height: 140, child: visibilityChild)
                           : SizedBox(
-                              width: isAndroid ? 340 : 220,
-                              height: isAndroid ? 46 : 42,
+                              width: isRdpSupported ? 340 : 220,
+                              height: isRdpSupported ? 46 : 42,
                               child: visibilityChild))
                   : Container(child: visibilityChild);
             }

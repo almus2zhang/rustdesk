@@ -368,7 +368,7 @@ class _PeerCardState extends State<_PeerCard>
                     ],
                   ).marginOnly(top: 2),
                 ),
-                if (isAndroid)
+                if (isRdpSupported)
                   Padding(
                     padding: const EdgeInsets.only(right: 4),
                     child: _buildDualModeButtons(peer, vertical: false),
@@ -444,7 +444,7 @@ class _PeerCardState extends State<_PeerCard>
                 Expanded(
                   child: Container(
                     color: str2color('${peer.id}${peer.platform}', 0x7f),
-                    child: isAndroid
+                    child: isRdpSupported
                         ? Padding(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 10, vertical: 6),
@@ -715,14 +715,14 @@ abstract class BasePeerCard extends StatelessWidget {
       peer: peer,
       tab: tab,
       connect: (BuildContext context, String id) async {
-        if (isAndroid && RdpManager.isPureRdpPeerId(id)) {
+        if (isRdpSupported && RdpManager.isPureRdpPeerId(id)) {
           final profile = RdpManager.instance.findSavedProfileByPeerId(id);
           if (profile != null) {
             await connectAndroidRdp(context, profile);
           }
           return;
         }
-        if (isAndroid && RdpManager.instance.hasPeerRdpConfig(id)) {
+        if (isRdpSupported && RdpManager.instance.hasPeerRdpConfig(id)) {
           String? mode = RdpManager.instance.getPeerPreferredMode(id);
           if (mode.isEmpty) {
             mode = await showDualConnectChoiceDialog(
@@ -750,7 +750,7 @@ abstract class BasePeerCard extends StatelessWidget {
           connectInPeerTab(context, peer, tab);
           return;
         }
-        if (isAndroid) {
+        if (isRdpSupported) {
           RdpManager.instance.saveLastConnectMeta(
             mode: 'rustdesk',
             targetId: id,
@@ -765,7 +765,7 @@ abstract class BasePeerCard extends StatelessWidget {
 
   Future<List<mod_menu.PopupMenuEntry<String>>> _buildPopupMenuEntry(
       BuildContext context) async {
-    if (isAndroid && RdpManager.isPureRdpPeerId(peer.id)) {
+    if (isRdpSupported && RdpManager.isPureRdpPeerId(peer.id)) {
       final profile = RdpManager.instance.findSavedProfileByPeerId(peer.id);
       if (profile != null) {
         final rdpItems = <MenuEntryBase<String>>[
@@ -824,7 +824,7 @@ abstract class BasePeerCard extends StatelessWidget {
       }
     }
     final items = await _buildMenuItems(context);
-    if (isAndroid && RdpManager.instance.hasPeerRdpConfig(peer.id)) {
+    if (isRdpSupported && RdpManager.instance.hasPeerRdpConfig(peer.id)) {
       final remembered = RdpManager.instance.getPeerPreferredMode(peer.id);
       if (remembered.isNotEmpty) {
         items.add(MenuEntryButton<String>(
@@ -953,10 +953,10 @@ abstract class BasePeerCard extends StatelessWidget {
           child: Row(
             children: [
               Text(
-                isAndroid ? 'RDP 设置' : translate('RDP'),
+                isRdpSupported ? 'RDP 设置' : translate('RDP'),
                 style: style,
               ),
-              if (!isAndroid)
+              if (!isRdpSupported)
               Expanded(
                   child: Align(
                 alignment: Alignment.centerRight,
@@ -997,7 +997,7 @@ abstract class BasePeerCard extends StatelessWidget {
             ],
           )),
       proc: () async {
-        if (isAndroid) {
+        if (isRdpSupported) {
           final initial = await RdpManager.instance.loadPeerRdpProfile(
             id,
             defaultName: peer.alias.isNotEmpty ? peer.alias : peer.hostname,

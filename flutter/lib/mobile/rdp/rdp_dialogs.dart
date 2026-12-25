@@ -1,4 +1,8 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/desktop/rdp/windows_rdp_launcher.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart';
 import 'package:flutter_hbb/mobile/rdp/rdp_manager.dart';
 
@@ -30,6 +34,10 @@ Future<void> connectAndroidRdp(
     displayAddress: peerId ?? target.addressDisplay,
   );
   if (!context.mounted) return;
+  if (!kIsWeb && Platform.isWindows) {
+    await WindowsRdpLauncher.launch(context, target);
+    return;
+  }
   await Navigator.push(
     context,
     MaterialPageRoute(

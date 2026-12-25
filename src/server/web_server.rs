@@ -459,17 +459,17 @@ async fn handle_service_gateway_conn(
     let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
 
     // Route AVI RDP tunnels directly inside Session 0 so --server restarts never drop RDP.
-    if method == "GET"
-        && path.starts_with("/t/")
-        && path.ends_with("/live.avi")
-        && parse_query_param(query, "target") == Some("rdp")
-    {
+    // Match `sid.starts_with("rdp-")` so downlink URL stays pure `/t/rdp-<id>/live.avi`
+    // (no query string after `.avi`, preserving ISP AVI QoS bypass), while keeping
+    // backward compatibility with `?target=rdp`.
+    if method == "GET" && path.starts_with("/t/") && path.ends_with("/live.avi") {
         let sid = path.trim_start_matches("/t/").trim_end_matches("/live.avi");
-        return handle_tunnel_down_sid(stream, sid, true).await;
+        if sid.starts_with("rdp-") || parse_query_param(query, "target") == Some("rdp") {
+            return handle_tunnel_down_sid(stream, sid, true).await;
+        }
     }
     if method == "POST"
         && (path == "/api/t_up" || (path.starts_with("/t/") && path.ends_with("/up.avi")))
-        && parse_query_param(query, "target") == Some("rdp")
     {
         let sid = if path == "/api/t_up" {
             parse_query_param(query, "sid").unwrap_or("").to_owned()
@@ -478,31 +478,33 @@ async fn handle_service_gateway_conn(
                 .trim_end_matches("/up.avi")
                 .to_owned()
         };
-        let first_seq: u64 = parse_query_param(query, "seq")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        let rdp_port: u16 = parse_query_param(query, "rdp_port")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(3389);
-        let mut content_length: usize = 0;
-        for line in lines {
-            if let Some((k, v)) = line.split_once(':') {
-                if k.trim().eq_ignore_ascii_case("content-length") {
-                    content_length = v.trim().parse().unwrap_or(0);
+        if sid.starts_with("rdp-") || parse_query_param(query, "target") == Some("rdp") {
+            let first_seq: u64 = parse_query_param(query, "seq")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let rdp_port: u16 = parse_query_param(query, "rdp_port")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(3389);
+            let mut content_length: usize = 0;
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
                 }
             }
+            return handle_tunnel_up_keepalive(
+                None,
+                stream,
+                peer,
+                sid,
+                first_seq,
+                buf[header_end..].to_vec(),
+                content_length,
+                Some(rdp_port),
+            )
+            .await;
         }
-        return handle_tunnel_up_keepalive(
-            None,
-            stream,
-            peer,
-            sid,
-            first_seq,
-            buf[header_end..].to_vec(),
-            content_length,
-            Some(rdp_port),
-        )
-        .await;
     }
 
     // All other traffic (Web Client, RustDesk AVI tunnel) -> forward to --server backend.

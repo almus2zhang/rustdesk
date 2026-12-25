@@ -85,7 +85,7 @@ class AviRdpLocalProxy(
     private fun generateSid(): String {
         val bytes = ByteArray(8)
         rng.nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
+        return "rdp-" + bytes.joinToString("") { "%02x".format(it) }
     }
 
     private fun handleLocalConnection(localSocket: Socket) {
@@ -103,7 +103,7 @@ class AviRdpLocalProxy(
             activeSockets.add(downSocket)
             val downOut = downSocket.getOutputStream()
             val getReq = buildString {
-                append("GET /t/$sid/live.avi?target=rdp HTTP/1.1\r\n")
+                append("GET /t/$sid/live.avi HTTP/1.1\r\n")
                 append("Host: $hostHeader\r\n")
                 append("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36\r\n")
                 append("Accept: */*\r\n")

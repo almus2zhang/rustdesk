@@ -21,6 +21,8 @@ import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
+import '../../mobile/rdp/rdp_dialogs.dart';
+import '../../mobile/rdp/rdp_manager.dart';
 
 class OnlineStatusWidget extends StatefulWidget {
   const OnlineStatusWidget({Key? key, this.onSvcStatusChanged})
@@ -216,20 +218,168 @@ class _ConnectionPageState extends State<ConnectionPage>
   Iterable<Peer> _autocompleteOpts = [];
 
   final _menuOpen = false.obs;
+  RdpProfile? _selectedPureRdpProfile;
+  Worker? _lastConnectWorker;
+
+  Future<void> _restoreLastConnectToInput() async {
+    if (isWindows) {
+      await RdpManager.instance.loadProfiles();
+      final meta = await RdpManager.instance.loadLastConnectMeta();
+      if (meta != null && (meta['displayAddress'] ?? '').isNotEmpty) {
+        final mode = meta['mode'] ?? '';
+        final displayAddr = meta['displayAddress'] ?? '';
+        final targetId = meta['targetId'] ?? '';
+        if (mode == 'rdp') {
+          final p = RdpManager.instance.findSavedProfileByPeerId(targetId) ??
+              RdpManager.instance.findSavedProfileByInput(displayAddr);
+          if (mounted) {
+            setState(() {
+              _selectedPureRdpProfile = p;
+              _idController.text = displayAddr;
+            });
+          }
+          return;
+        }
+        if (mounted) {
+          setState(() {
+            _selectedPureRdpProfile = null;
+            _idController.id = displayAddr;
+          });
+        }
+        return;
+      }
+    }
+    final lastRemoteId = await bind.mainGetLastRemoteId();
+    if (lastRemoteId != _idController.id && mounted) {
+      setState(() {
+        _selectedPureRdpProfile = null;
+        _idController.id = lastRemoteId;
+      });
+    }
+  }
+
+  /// Resolve address bar button state for Windows (matching Android):
+  /// returns (enableRdp, enableRdk, matchedPureRdp, dualPeerId)
+  (bool, bool, RdpProfile?, String?) _resolveAddressBarMode() {
+    if (!isWindows) return (false, true, null, null);
+    final raw = _idController.text.trim();
+    final lower = raw.toLowerCase();
+    final cleanId = _idController.id.trim();
+
+    if (lower.startsWith('rdp://') ||
+        lower.startsWith('rdptxt://') ||
+        lower.startsWith('rdpavi://')) {
+      final matched = _selectedPureRdpProfile ??
+          RdpManager.instance.findSavedProfileByInput(raw);
+      return (true, false, matched, null);
+    }
+
+    if (_selectedPureRdpProfile != null &&
+        (_selectedPureRdpProfile!.addressDisplay.toLowerCase() == lower ||
+            _selectedPureRdpProfile!.host.toLowerCase() == lower ||
+            _selectedPureRdpProfile!.displayTitle.toLowerCase() == lower)) {
+      return (true, false, _selectedPureRdpProfile, null);
+    }
+
+    final savedPure = RdpManager.instance.findSavedProfileByInput(raw);
+    if (savedPure != null) {
+      return (true, false, savedPure, null);
+    }
+
+    if (cleanId.isNotEmpty && RdpManager.instance.hasPeerRdpConfig(cleanId)) {
+      return (true, true, null, cleanId);
+    }
+
+    if (raw.isEmpty) {
+      return (true, true, null, null);
+    }
+    final isKnownRustDeskPeer = _allPeersLoader.peers.any(
+        (p) => p.id.replaceAll(' ', '') == cleanId.replaceAll(' ', ''));
+    if (isKnownRustDeskPeer) {
+      return (false, true, null, null);
+    }
+    if (raw.contains('.') || raw.contains(':')) {
+      return (true, true, null, null);
+    }
+    return (false, true, null, null);
+  }
+
+  Future<void> _onRdpAddressBarPressed() async {
+    final (_, _, matchedPure, dualPeerId) = _resolveAddressBarMode();
+    if (matchedPure != null) {
+      await connectAndroidRdp(context, matchedPure);
+      return;
+    }
+    if (dualPeerId != null) {
+      final profile = await RdpManager.instance.loadPeerRdpProfile(dualPeerId);
+      if (mounted) {
+        await connectAndroidRdp(context, profile, peerId: dualPeerId);
+      }
+      return;
+    }
+    final raw = _idController.text.trim();
+    RdpProfile initial;
+    if (raw.isEmpty) {
+      initial = RdpProfile(
+        id: 'rdp_${DateTime.now().millisecondsSinceEpoch}',
+        name: '',
+        host: '',
+      );
+    } else {
+      final lower = raw.toLowerCase();
+      bool useTxt = lower.startsWith('rdptxt://') || lower.startsWith('txt:');
+      bool useAvi = lower.startsWith('rdpavi://') || lower.startsWith('avi:');
+      String stripped = raw
+          .replaceFirst(RegExp(r'^rdptxt://', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'^rdpavi://', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'^rdp://', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'^avi:', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'^txt:', caseSensitive: false), '')
+          .trim();
+      String host = stripped;
+      int port = useAvi ? 21120 : 3389;
+      final colonIdx = stripped.lastIndexOf(':');
+      if (colonIdx > 0 && !stripped.endsWith(']')) {
+        final p = int.tryParse(stripped.substring(colonIdx + 1));
+        if (p != null && p > 0 && p <= 65535) {
+          host = stripped.substring(0, colonIdx);
+          port = p;
+        }
+      }
+      initial = RdpProfile(
+        id: 'rdp_${DateTime.now().millisecondsSinceEpoch}',
+        name: host,
+        host: host,
+        port: port,
+        useDnsTxt: useTxt,
+        useAviTunnel: useAvi,
+      );
+    }
+    final res = await showRdpConfigDialog(
+      context,
+      initial: initial,
+      title: 'RDP 连接 / 保存',
+    );
+    if (res == null || !mounted) return;
+    await RdpManager.instance.saveProfile(res.profile);
+    if (res.connectNow && mounted) {
+      await connectAndroidRdp(context, res.profile);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
+    if (isWindows) {
+      _lastConnectWorker = ever<int>(RdpManager.instance.lastConnectRevision, (_) {
+        if (mounted) _restoreLastConnectToInput();
+      });
+    }
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
-          setState(() {
-            _idController.id = lastRemoteId;
-          });
-        }
+        await _restoreLastConnectToInput();
       });
     }
     Get.put<TextEditingController>(_idEditingController);
@@ -239,6 +389,7 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   @override
   void dispose() {
+    _lastConnectWorker?.dispose();
     _idController.dispose();
     windowManager.removeListener(this);
     _allPeersLoader.clear();
@@ -423,7 +574,13 @@ class _ConnectionPageState extends State<ConnectionPage>
                         );
                       }
                       String textToFind = textEditingValue.text.toLowerCase();
-                      _autocompleteOpts = _allPeersLoader.peers
+                      final rdpPeers = isWindows
+                          ? RdpManager.instance.savedProfiles
+                              .map((p) => p.toPeer())
+                              .toList()
+                          : <Peer>[];
+                      final combined = [...rdpPeers, ..._allPeersLoader.peers];
+                      _autocompleteOpts = combined
                           .where((peer) =>
                               peer.id.toLowerCase().contains(textToFind) ||
                               peer.username
@@ -471,16 +628,32 @@ class _ConnectionPageState extends State<ConnectionPage>
                           controller: fieldTextEditingController,
                           inputFormatters: [IDTextInputFormatter()],
                           onChanged: (v) {
-                            _idController.id = v;
+                            setState(() {
+                              _selectedPureRdpProfile = null;
+                              _idController.id = v;
+                            });
                           },
                           onSubmitted: (_) {
-                            onConnect();
+                            final (_, enableRdk, _, _) = _resolveAddressBarMode();
+                            if (enableRdk) {
+                              onConnect();
+                            } else {
+                              _onRdpAddressBarPressed();
+                            }
                           },
                         ).workaroundFreezeLinuxMint());
                   },
                   onSelected: (option) {
                     setState(() {
-                      _idController.id = option.id;
+                      if (isWindows && RdpManager.isPureRdpPeerId(option.id)) {
+                        final p =
+                            RdpManager.instance.findSavedProfileByPeerId(option.id);
+                        _selectedPureRdpProfile = p;
+                        _idController.text = p?.addressDisplay ?? option.alias;
+                      } else {
+                        _selectedPureRdpProfile = null;
+                        _idController.id = option.id;
+                      }
                       FocusScope.of(context).unfocus();
                     });
                   },
@@ -551,15 +724,92 @@ class _ConnectionPageState extends State<ConnectionPage>
             Padding(
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                SizedBox(
-                  height: 28.0,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      onConnect();
-                    },
-                    child: Text(translate("Connect")),
+                if (isWindows)
+                  Obx(() {
+                    RdpManager.instance.peerRdpRevision.value;
+                    RdpManager.instance.savedProfiles.length;
+                    final (enableRdp, enableRdk, _, _) = _resolveAddressBarMode();
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          height: 28.0,
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(54, 28),
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              backgroundColor: enableRdk
+                                  ? Colors.teal.withOpacity(0.16)
+                                  : Colors.grey.withOpacity(0.12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(6),
+                                side: BorderSide(
+                                  color: enableRdk
+                                      ? Colors.teal.shade600
+                                      : Colors.grey.withOpacity(0.32),
+                                  width: 0.9,
+                                ),
+                              ),
+                            ),
+                            onPressed: enableRdk ? () => onConnect() : null,
+                            child: Text(
+                              'RDK',
+                              style: TextStyle(
+                                color: enableRdk
+                                    ? Colors.teal.shade700
+                                    : Colors.grey.withOpacity(0.55),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 28.0,
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(54, 28),
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              backgroundColor: enableRdp
+                                  ? Colors.blue.withOpacity(0.16)
+                                  : Colors.grey.withOpacity(0.12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(6),
+                                side: BorderSide(
+                                  color: enableRdp
+                                      ? Colors.blue.shade600
+                                      : Colors.grey.withOpacity(0.32),
+                                  width: 0.9,
+                                ),
+                              ),
+                            ),
+                            onPressed: enableRdp ? _onRdpAddressBarPressed : null,
+                            child: Text(
+                              'RDP',
+                              style: TextStyle(
+                                color: enableRdp
+                                    ? Colors.blue.shade700
+                                    : Colors.grey.withOpacity(0.55),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  })
+                else
+                  SizedBox(
+                    height: 28.0,
+                    child: ElevatedButton(
+                      onPressed: () {
+                        onConnect();
+                      },
+                      child: Text(translate("Connect")),
+                    ),
                   ),
-                ),
                 const SizedBox(width: 8),
                 Container(
                   height: 28.0,
