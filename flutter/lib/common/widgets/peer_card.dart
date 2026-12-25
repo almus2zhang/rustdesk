@@ -287,28 +287,6 @@ class _PeerCardState extends State<_PeerCard>
               children: [
                 getPlatformImage(peer.platform, size: isPortrait ? 38 : 30)
                     .paddingAll(6),
-                if (isAndroid && RdpManager.isPureRdpPeerId(peer.id))
-                  Positioned(
-                    right: 2,
-                    bottom: 2,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 3, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.shade700,
-                        borderRadius: BorderRadius.circular(3),
-                      ),
-                      child: const Text(
-                        'RDP',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 8,
-                          fontWeight: FontWeight.bold,
-                          height: 1.0,
-                        ),
-                      ),
-                    ),
-                  ),
                 if (_shouldBuildPasswordIcon(peer))
                   Positioned(
                     top: 1,
