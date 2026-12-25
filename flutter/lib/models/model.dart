@@ -5100,6 +5100,33 @@ class QualityMonitorModel with ChangeNotifier {
   bool get show => _show;
   QualityMonitorData get data => _data;
 
+  void setShow(bool show) {
+    if (_show != show) {
+      _show = show;
+      notifyListeners();
+    }
+  }
+
+  void updateRdpStatus({
+    required String speed,
+    required String fps,
+    String? delay,
+    required String bitrate,
+    required String codec,
+    required String chroma,
+    required String transport,
+  }) {
+    _data.speed = speed;
+    _data.fps = fps;
+    _data.delay = delay;
+    _data.targetBitrate = bitrate;
+    _data.codecFormat = codec;
+    _data.chroma = chroma;
+    _data.displayDriver = transport;
+    _data.serverPerf = null;
+    notifyListeners();
+  }
+
   checkShowQualityMonitor(SessionID sessionId) async {
     final show = await bind.sessionGetToggleOption(
             sessionId: sessionId, arg: 'show-quality-monitor') ==

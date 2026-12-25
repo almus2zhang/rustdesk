@@ -37,6 +37,15 @@ class RdpPlatformController(
     private var surfaceProducer: TextureRegistry.SurfaceProducer? = null
     private var envInitialized = false
 
+    @Volatile private var activeTargetHost: String = ""
+    @Volatile private var activeTargetPort: Int = 3389
+    @Volatile private var lastRttMs: Int = -1
+    @Volatile private var lastRttProbeMs: Long = 0L
+    private var lastStatsTimeMs: Long = 0L
+    private var lastFrameCount: Long = 0L
+    private var lastRxBytes: Long = -1L
+    private val rttExecutor = Executors.newSingleThreadExecutor()
+
     init {
         channel.setMethodCallHandler(this)
     }
@@ -130,6 +139,52 @@ class RdpPlatformController(
                 bridge?.sendClipboardText(text)
                 result.success(null)
             }
+            "getStats" -> {
+                val now = System.currentTimeMillis()
+                val curFrames = try { bridge?.getFrameCount() ?: 0L } catch (_: Throwable) { 0L }
+                val curRx = try {
+                    android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
+                } catch (_: Throwable) { -1L }
+
+                var fps = 0
+                var rxBps = 0L
+                if (lastStatsTimeMs > 0L && now > lastStatsTimeMs) {
+                    val dtMs = (now - lastStatsTimeMs).coerceAtLeast(100L)
+                    val df = (curFrames - lastFrameCount).coerceAtLeast(0L)
+                    fps = ((df * 1000L + dtMs / 2L) / dtMs).toInt()
+                    if (curRx >= 0L && lastRxBytes >= 0L && curRx >= lastRxBytes) {
+                        rxBps = ((curRx - lastRxBytes) * 1000L) / dtMs
+                    }
+                }
+                lastStatsTimeMs = now
+                lastFrameCount = curFrames
+                lastRxBytes = curRx
+
+                val host = activeTargetHost
+                val port = activeTargetPort
+                if (host.isNotEmpty() && now - lastRttProbeMs >= 2000L) {
+                    lastRttProbeMs = now
+                    rttExecutor.execute {
+                        try {
+                            val t0 = System.nanoTime()
+                            java.net.Socket().use { s ->
+                                s.connect(java.net.InetSocketAddress(host, port), 1500)
+                            }
+                            lastRttMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
+                        } catch (_: Throwable) {
+                            // Keep previous RTT if transient probe fails
+                        }
+                    }
+                }
+
+                result.success(
+                    mapOf(
+                        "fps" to fps,
+                        "rxBytesPerSec" to rxBps,
+                        "rttMs" to lastRttMs
+                    )
+                )
+            }
             "requestMicPermission" -> {
                 val granted = ContextCompat.checkSelfPermission(
                     context,
@@ -197,6 +252,11 @@ class RdpPlatformController(
             result.success(mapOf("textureId" to textureId, "width" to width, "height" to height))
 
             fun startFreeRdpConnect(targetHost: String, targetPort: Int) {
+                activeTargetHost = targetHost
+                activeTargetPort = targetPort
+                lastRttMs = -1
+                lastRttProbeMs = 0L
+                lastStatsTimeMs = 0L
                 var connectHost = targetHost
                 var connectPort = targetPort
                 if (useAviTunnel) {

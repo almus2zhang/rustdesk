@@ -193,6 +193,9 @@ class FreeRdpBridge(private val callback: RdpNativeCallback) {
     private external fun nativeRequestRemoteImage(handle: Long, formatId: Int)
     private external fun nativeRequestRemoteFileChunk(handle: Long, streamId: Int, listIndex: Int, offset: Long, length: Int)
     private external fun nativeReleaseRemoteFileLock(handle: Long)
+    fun getFrameCount(): Long = nativeGetFrameCount()
+
     private external fun nativeDisconnect(handle: Long)
     private external fun nativeDestroyContext(handle: Long)
+    private external fun nativeGetFrameCount(): Long
 }

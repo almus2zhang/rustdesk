@@ -599,7 +599,7 @@ class QualityMonitor extends StatelessWidget {
                       // let delay be 0 if fps is 0
                       _row(
                           "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
+                          "${qualityMonitorModel.data.delay == null ? '-' : (!(qualityMonitorModel.data.displayDriver ?? '').startsWith('RDP ') && (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty) ? 0 : qualityMonitorModel.data.delay}ms",
                           rightColor: Colors.green),
                       if (qualityMonitorModel.data.serverPerf != null &&
                           qualityMonitorModel.data.serverPerf!.isNotEmpty)

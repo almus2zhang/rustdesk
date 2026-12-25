@@ -8286,6 +8286,20 @@ void showOptions(
           ],
           const SizedBox(height: 4),
           ...keyboardLayoutButtons,
+          if (isAndroid && isRdpActive)
+            Obx(() => SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  title: Text(
+                    translate('Show quality monitor'),
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                  value: RdpManager.instance.showQualityMonitor.value,
+                  onChanged: (val) {
+                    RdpManager.instance
+                        .setShowQualityMonitor(val, gFFI.qualityMonitorModel);
+                  },
+                )),
           if (isAndroid)
             Obx(() => SwitchListTile(
                   contentPadding: EdgeInsets.zero,

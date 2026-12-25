@@ -304,6 +304,8 @@ static void notifyDesktopResized(RdpContextHolder* ctx, int width, int height) {
     if (attached) ctx->jvm->DetachCurrentThread();
 }
 
+static std::atomic<uint64_t> g_rdp_frame_count{0};
+
 static void renderBufferToWindow(RdpContextHolder* ctx, const uint8_t* src, int w, int h, int srcStride) {
     std::lock_guard<std::mutex> lock(ctx->windowMutex);
     if (!ctx->window || !src || w <= 0 || h <= 0) return;
@@ -327,6 +329,7 @@ static void renderBufferToWindow(RdpContextHolder* ctx, const uint8_t* src, int 
         std::memcpy(dst + y * buffer.stride * 4, src + y * srcStride, copyWBytes);
     }
     ANativeWindow_unlockAndPost(ctx->window);
+    g_rdp_frame_count.fetch_add(1, std::memory_order_relaxed);
 }
 
 #if !defined(USE_FREERDP_STUB)
@@ -2059,6 +2062,12 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeDestroyContext(
     releaseContext(ctx);
 #endif
     delete ctx;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeGetFrameCount(
+        JNIEnv* /*env*/, jobject /*thiz*/) {
+    return static_cast<jlong>(g_rdp_frame_count.load(std::memory_order_relaxed));
 }
 
 } // extern "C"

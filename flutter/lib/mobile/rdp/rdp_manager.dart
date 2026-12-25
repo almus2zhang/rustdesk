@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -526,7 +528,68 @@ class RdpManager {
     }
   }
 
+  final RxBool showQualityMonitor = false.obs;
+  Timer? _statsTimer;
+  QualityMonitorModel? _boundQualityMonitor;
+
+  void setShowQualityMonitor(bool show, QualityMonitorModel qm) {
+    showQualityMonitor.value = show;
+    _boundQualityMonitor = qm;
+    qm.setShow(show);
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    if (!show || !isActive.value) return;
+
+    Future<void> poll() async {
+      if (!isActive.value || !showQualityMonitor.value) return;
+      try {
+        final raw = await _channel.invokeMethod<Map>('getStats');
+        if (raw == null || !isActive.value || !showQualityMonitor.value) return;
+        final fps = (raw['fps'] as num?)?.toInt() ?? 0;
+        final rxBps = (raw['rxBytesPerSec'] as num?)?.toInt() ?? 0;
+        final rttMs = (raw['rttMs'] as num?)?.toInt() ?? -1;
+
+        final String speedStr;
+        if (rxBps >= 1048576) {
+          speedStr = '${(rxBps / 1048576.0).toStringAsFixed(2)}MB/s';
+        } else {
+          speedStr = '${(rxBps / 1024.0).toStringAsFixed(0)}KB/s';
+        }
+        final bitrateKbps = (rxBps * 8 ~/ 1000).toString();
+        final delayStr = rttMs >= 0 ? '$rttMs' : null;
+
+        final p = activeProfile.value;
+        final gfx = p?.graphicsMode ?? 0;
+        final codecStr = gfx == 0
+            ? 'AVC444'
+            : (gfx == 1 ? 'AVC420' : 'RFX/GFX');
+        final chromaStr = gfx == 0 ? '4:4:4' : (gfx == 1 ? '4:2:0' : 'RGB');
+        final transportStr = (p?.useAviTunnel ?? false)
+            ? 'RDP AVI (${desktopWidth.value}x${desktopHeight.value})'
+            : 'RDP Direct (${desktopWidth.value}x${desktopHeight.value})';
+
+        qm.updateRdpStatus(
+          speed: speedStr,
+          fps: '$fps',
+          delay: delayStr,
+          bitrate: bitrateKbps,
+          codec: codecStr,
+          chroma: chromaStr,
+          transport: transportStr,
+        );
+      } catch (_) {}
+    }
+
+    poll();
+    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) => poll());
+  }
+
   Future<void> disconnect() async {
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    showQualityMonitor.value = false;
+    _boundQualityMonitor?.setShow(false);
+    _boundQualityMonitor = null;
     isActive.value = false;
     textureId.value = null;
     connectionState.value = stateDisconnected;
