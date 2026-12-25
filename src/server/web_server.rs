@@ -551,7 +551,9 @@ pub fn start_web_avi_server(server: crate::server::ServerPtr) {
                     let addr = SocketAddr::from(([127, 0, 0, 1], bp));
                     (
                         format!("http://127.0.0.1:{} (behind service gateway :{})", bp, port),
-                        tokio::net::TcpListener::bind(addr).await,
+                        tokio::net::TcpListener::bind(addr)
+                            .await
+                            .map_err(hbb_common::anyhow::Error::from),
                     )
                 } else {
                     (
