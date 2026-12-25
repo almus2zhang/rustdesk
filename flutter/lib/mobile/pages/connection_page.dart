@@ -730,36 +730,6 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           style: TextButton.styleFrom(
                             minimumSize: const Size(48, 40),
                             padding: const EdgeInsets.symmetric(horizontal: 10),
-                            backgroundColor: enableRdp
-                                ? Colors.blue.withOpacity(0.16)
-                                : Colors.grey.withOpacity(0.12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              side: BorderSide(
-                                color: enableRdp
-                                    ? Colors.blue.shade600
-                                    : Colors.grey.withOpacity(0.32),
-                                width: 0.9,
-                              ),
-                            ),
-                          ),
-                          onPressed: enableRdp ? _onRdpAddressBarPressed : null,
-                          child: Text(
-                            'RDP',
-                            style: TextStyle(
-                              color: enableRdp
-                                  ? Colors.blue.shade700
-                                  : Colors.grey.withOpacity(0.55),
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(48, 40),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
                             backgroundColor: enableRdk
                                 ? Colors.teal.withOpacity(0.16)
                                 : Colors.grey.withOpacity(0.12),
@@ -779,6 +749,36 @@ class _ConnectionPageState extends State<ConnectionPage> {
                             style: TextStyle(
                               color: enableRdk
                                   ? Colors.teal.shade700
+                                  : Colors.grey.withOpacity(0.55),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 40),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            backgroundColor: enableRdp
+                                ? Colors.blue.withOpacity(0.16)
+                                : Colors.grey.withOpacity(0.12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                              side: BorderSide(
+                                color: enableRdp
+                                    ? Colors.blue.shade600
+                                    : Colors.grey.withOpacity(0.32),
+                                width: 0.9,
+                              ),
+                            ),
+                          ),
+                          onPressed: enableRdp ? _onRdpAddressBarPressed : null,
+                          child: Text(
+                            'RDP',
+                            style: TextStyle(
+                              color: enableRdp
+                                  ? Colors.blue.shade700
                                   : Colors.grey.withOpacity(0.55),
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
