@@ -313,10 +313,17 @@ class _WindowsAviRdpProxy {
       }
 
       // 3. Pump downlink (AVI 00dc chunks -> localSocket)
+      // NOTE: web_server.rs writes `00dc` + le32(len) + payload with NO odd-byte padding.
       final downDone = () async {
         try {
           while (!_stopped) {
             final hdr = await downReader.readExact(8);
+            if (hdr[0] != 0x30 ||
+                hdr[1] != 0x30 ||
+                hdr[2] != 0x64 ||
+                hdr[3] != 0x63) {
+              throw FormatException('Invalid AVI chunk magic: $hdr');
+            }
             final len = hdr[4] |
                 (hdr[5] << 8) |
                 (hdr[6] << 16) |
@@ -326,11 +333,10 @@ class _WindowsAviRdpProxy {
               final payload = await downReader.readExact(len);
               localSocket.add(payload);
             }
-            if ((len & 1) != 0) {
-              await downReader.readExact(1);
-            }
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('Windows AVI RDP downlink closed (sid=$sid): $e');
+        }
       }();
 
       // 4. Pump uplink (localSocket -> keep-alive POST /api/t_up)
