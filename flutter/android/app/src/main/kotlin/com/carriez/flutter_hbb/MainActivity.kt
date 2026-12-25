@@ -557,8 +557,8 @@ class MainActivity : FlutterActivity() {
                             !activity.packageManager.canRequestPackageInstalls()
                         ) {
                             val settingsIntent = Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:${activity.packageName}")
+                                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:${activity.packageName}")
                             )
                             settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             activity.startActivity(settingsIntent)
