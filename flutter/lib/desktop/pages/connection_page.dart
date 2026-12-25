@@ -328,32 +328,6 @@ class _ConnectionPageState extends State<ConnectionPage>
                     height: 1.35,
                   ),
                 ),
-                const SizedBox(height: 4),
-                Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      '修改版支持txt:dns连接，使用方法：',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.85),
-                        height: 1.35,
-                      ),
-                    ),
-                    InkWell(
-                      onTap: () async => await launchUrl(Uri.parse('https://ken.nasnas.site/archives/lucky-stun-txt-rustdesk')),
-                      child: const Text(
-                        'https://ken.nasnas.site/archives/lucky-stun-txt-rustdesk',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: MyTheme.accent,
-                          decoration: TextDecoration.underline,
-                          height: 1.35,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
               ],
             ),
           ),

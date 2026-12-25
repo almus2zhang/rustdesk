@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../../common.dart';
+import '../../common/ota_service.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
@@ -202,32 +203,6 @@ class _ConnectionPageState extends State<ConnectionPage> {
                     color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.85),
                     height: 1.35,
                   ),
-                ),
-                const SizedBox(height: 4),
-                Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      '修改版支持txt:dns连接，使用方法：',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.85),
-                        height: 1.35,
-                      ),
-                    ),
-                    InkWell(
-                      onTap: () async => await launchUrl(Uri.parse('https://ken.nasnas.site/archives/lucky-stun-txt-rustdesk')),
-                      child: const Text(
-                        'https://ken.nasnas.site/archives/lucky-stun-txt-rustdesk',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: MyTheme.accent,
-                          decoration: TextDecoration.underline,
-                          height: 1.35,
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
               ],
             ),
@@ -442,52 +417,95 @@ class _ConnectionPageState extends State<ConnectionPage> {
     }
   }
 
-  /// UI for software update.
-  /// If _updateUrl] is not empty, shows a button to update the software.
+  /// UI for self-hosted OTA update (non-intrusive banner, no modal dialog).
   Widget _buildUpdateUI(String updateUrl) {
     if (updateUrl.isEmpty) return const SizedBox.shrink();
-    final isZh = localeName.startsWith('zh');
-    return Container(
-      color: Colors.pinkAccent,
-      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
-      child: Column(
-        children: [
-          InkWell(
-            onTap: () async {
-              await launchUrl(Uri.parse('https://rustdesk.com/download'));
-            },
-            child: Container(
-              alignment: AlignmentDirectional.center,
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Text(translate('Download new version'),
-                  style: const TextStyle(
-                      color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
-            ),
-          ),
-          Container(
-            margin: const EdgeInsets.only(top: 6),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: Colors.black.withOpacity(0.18),
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: Colors.grey.shade400.withOpacity(0.6), width: 0.8),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.info_outline, color: Colors.grey.shade300, size: 15),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    isZh ? '此为官方版本更新，更新后会覆盖本修改版。' : 'Official update will overwrite custom edition.',
-                    style: TextStyle(color: Colors.grey.shade300, fontSize: 11),
+    return Obx(() {
+      final ota = OtaService.instance;
+      final info = ota.latestInfo.value;
+      final downloading = ota.isDownloading.value;
+      final progress = ota.downloadProgress.value;
+      final status = ota.downloadStatus.value;
+      final error = ota.downloadError.value;
+      final verText = info != null ? ' ${info.version}' : '';
+      return Container(
+        color: Colors.blue.shade700,
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              onTap: downloading ? null : () => ota.startUpdate(),
+              child: Row(
+                children: [
+                  const Icon(Icons.system_update,
+                      color: Colors.white, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      downloading
+                          ? (status.isNotEmpty ? status : '正在下载$verText...')
+                          : '发现新版本$verText · 点击下载更新',
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14),
+                    ),
                   ),
-                ),
-              ],
+                  if (downloading)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(40, 28),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => ota.cancelDownload(),
+                      child: const Text('取消', style: TextStyle(fontSize: 12)),
+                    ),
+                ],
+              ),
             ),
-          ),
-        ],
-      ),
-    );
+            if (downloading)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: LinearProgressIndicator(
+                  value: progress > 0 ? progress : null,
+                  backgroundColor: Colors.white24,
+                  valueColor:
+                      const AlwaysStoppedAnimation<Color>(Colors.white),
+                ),
+              ),
+            if (!downloading && status.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(status,
+                    style:
+                        const TextStyle(color: Colors.white70, fontSize: 12)),
+              ),
+            if (error.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('下载失败: $error（点击重试）',
+                    style: const TextStyle(
+                        color: Colors.amberAccent, fontSize: 12)),
+              ),
+            if (!downloading &&
+                info != null &&
+                info.changelog.isNotEmpty &&
+                error.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  info.changelog,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ),
+          ],
+        ),
+      );
+    });
   }
 
   /// UI for the remote ID TextField.

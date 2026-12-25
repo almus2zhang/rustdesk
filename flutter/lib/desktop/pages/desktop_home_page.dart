@@ -6,6 +6,7 @@ import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/ota_service.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -1056,32 +1057,45 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   }
 
   Widget buildHelpCards(String updateUrl) {
-    if (!bind.isCustomClient() &&
-        updateUrl.isNotEmpty &&
-        !isCardClosed &&
-        bind.mainUriPrefixSync().contains('rustdesk')) {
-      final isToUpdate = (isWindows || isMacOS) && bind.mainIsInstalled();
-      String btnText = isToUpdate ? 'Update' : 'Download';
-      GestureTapCallback onPressed = () async {
-        final Uri url = Uri.parse('https://rustdesk.com/download');
-        await launchUrl(url);
-      };
-      if (isToUpdate) {
-        onPressed = () {
-          handleUpdate(updateUrl);
-        };
-      }
-      return buildInstallCard(
+    if (updateUrl.isNotEmpty && !isCardClosed) {
+      return Obx(() {
+        final ota = OtaService.instance;
+        final info = ota.latestInfo.value;
+        final downloading = ota.isDownloading.value;
+        final progress = ota.downloadProgress.value;
+        final status = ota.downloadStatus.value;
+        final error = ota.downloadError.value;
+        final ver = info?.version ?? bind.mainGetNewVersion();
+        final desc = downloading
+            ? (status.isNotEmpty ? status : '正在下载 $ver...')
+            : (error.isNotEmpty
+                ? '下载失败: $error'
+                : (info != null && info.changelog.isNotEmpty
+                    ? '发现新版本 $ver：${info.changelog}'
+                    : '${translate("new-version-of-{${bind.mainGetAppNameSync()}}-tip")} ($ver).'));
+        final btnText = downloading ? 'Cancel' : 'Update';
+        return buildInstallCard(
           "Status",
-          "${translate("new-version-of-{${bind.mainGetAppNameSync()}}-tip")} (${bind.mainGetNewVersion()}).",
+          desc,
           btnText,
-          onPressed,
-          closeButton: true,
-          help: isToUpdate ? 'Changelog' : null,
-          link: isToUpdate
-              ? 'https://github.com/rustdesk/rustdesk/releases/tag/${bind.mainGetNewVersion()}'
+          () {
+            if (downloading) {
+              ota.cancelDownload();
+            } else {
+              ota.startUpdate();
+            }
+          },
+          closeButton: !downloading,
+          extraWidget: downloading
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: LinearProgressIndicator(
+                    value: progress > 0 ? progress : null,
+                  ),
+                )
               : null,
-          extraWidget: buildOfficialUpdateWarning());
+        );
+      });
     }
     if (systemError.isNotEmpty) {
       return buildInstallCard("", systemError, "", () {});

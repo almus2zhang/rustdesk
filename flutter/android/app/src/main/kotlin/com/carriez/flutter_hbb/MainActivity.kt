@@ -539,6 +539,50 @@ class MainActivity : FlutterActivity() {
         flutterMethodChannel.setMethodCallHandler { call, result ->
             // make sure result will be invoked, otherwise flutter will await forever
             when (call.method) {
+                "get_ota_cache_dir" -> {
+                    val dir = activity.externalCacheDir ?: activity.cacheDir
+                    val otaDir = java.io.File(dir, "ota")
+                    if (!otaDir.exists()) otaDir.mkdirs()
+                    result.success(otaDir.absolutePath)
+                    return@setMethodCallHandler
+                }
+                "install_ota_apk" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrEmpty()) {
+                        result.success("error:empty path")
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !activity.packageManager.canRequestPackageInstalls()
+                        ) {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:${activity.packageName}")
+                            )
+                            settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            activity.startActivity(settingsIntent)
+                            result.success("need_permission")
+                            return@setMethodCallHandler
+                        }
+                        val file = java.io.File(path)
+                        val uri = FileProvider.getUriForFile(
+                            activity,
+                            "${activity.packageName}.fileprovider",
+                            file
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW)
+                        intent.setDataAndType(uri, "application/vnd.android.package-archive")
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        activity.startActivity(intent)
+                        result.success("ok")
+                    } catch (e: Exception) {
+                        Log.e(logTag, "install_ota_apk failed: ${e.message}")
+                        result.success("error:${e.message}")
+                    }
+                    return@setMethodCallHandler
+                }
                 "open_file" -> {
                     val path = call.argument<String>("path")
                     if (path == null) {
