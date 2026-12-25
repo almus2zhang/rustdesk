@@ -2492,18 +2492,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 if (_isStartMenuPushed) {
                   // 开始菜单交互期间保持软键盘：如果按下就收键盘，画面会立刻
                   // 重新布局并把偏移还原，抬起时的坐标就落到别处，菜单项点不中。
-                  if (_showEdit && isText) {
+                  if (_showEdit && isText && !_mobileFocusNode.hasFocus) {
                     _mobileFocusNode.requestFocus();
                   }
                 } else if (_keyboardDismissMode.value == 'any') {
-                  // 触摸/按下即收回软键盘
+                  // 触摸/按下即收回软键盘；光标是文本光标时保持软键盘不收起
                   if (isKeyboardVisible && !isText) {
                     _closeSoftKeyboard();
-                  } else if (_showEdit && isText) {
+                  } else if (_showEdit && isText && !_mobileFocusNode.hasFocus) {
                     _mobileFocusNode.requestFocus();
                   }
                 } else {
-                  if (_showEdit && isText) {
+                  if (_showEdit && isText && !_mobileFocusNode.hasFocus) {
                     _mobileFocusNode.requestFocus();
                   }
                 }
@@ -2541,7 +2541,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       // 光标已经是文本光标，用户在此处点击直接弹出
                       if (!isKeyboardVisible) {
                         openKeyboard();
-                      } else if (_showEdit) {
+                      } else if (_showEdit && !_mobileFocusNode.hasFocus) {
                         _mobileFocusNode.requestFocus();
                       }
                     } else if (_keyboardPopupMode.value == 'tap') {
@@ -3121,6 +3121,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               cursorColor: Colors.transparent,
               style: const TextStyle(color: Colors.transparent, fontSize: 1),
               decoration: const InputDecoration.collapsed(hintText: ''),
+              // Prevent Flutter's default TapRegion.onTapOutside from unfocusing
+              // _mobileFocusNode on mouse clicks / drag-selecting text while the
+              // cursor is an I-beam. Keyboard dismissal is handled explicitly by
+              // our pointer listener when !isText.
+              onTapOutside: (_) {},
               onChanged: handleSoftKeyboardInput,
             ).workaroundFreezeLinuxMint(),
           );
