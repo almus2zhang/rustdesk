@@ -286,7 +286,9 @@ class _PeersViewState extends State<_PeersView>
                           ? SizedBox(
                               width: 220, height: 140, child: visibilityChild)
                           : SizedBox(
-                              width: 220, height: 42, child: visibilityChild))
+                              width: isAndroid ? 340 : 220,
+                              height: isAndroid ? 46 : 42,
+                              child: visibilityChild))
                   : Container(child: visibilityChild);
             }
 

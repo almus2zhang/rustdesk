@@ -165,22 +165,28 @@ class _PeerCardState extends State<_PeerCard>
     required bool enabled,
     required VoidCallback onTap,
     bool onColoredBg = false,
+    bool large = false,
     double? minWidth,
   }) {
+    final radius = large ? 7.0 : 5.0;
+    final fontSize = large ? 13.0 : 11.0;
+    final pad = large
+        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 7)
+        : const EdgeInsets.symmetric(horizontal: 7, vertical: 3);
     final BoxDecoration deco;
     final TextStyle textStyle;
     if (onColoredBg) {
       deco = BoxDecoration(
         color: enabled ? activeColor : Colors.black.withOpacity(0.22),
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(radius),
         border: Border.all(
           color: enabled ? Colors.white54 : Colors.white24,
-          width: 0.8,
+          width: 0.9,
         ),
       );
       textStyle = TextStyle(
         color: enabled ? Colors.white : Colors.white38,
-        fontSize: 11,
+        fontSize: fontSize,
         fontWeight: FontWeight.bold,
       );
     } else {
@@ -188,7 +194,7 @@ class _PeerCardState extends State<_PeerCard>
         color: enabled
             ? activeColor.withOpacity(0.14)
             : Colors.grey.withOpacity(0.10),
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(radius),
         border: Border.all(
           color: enabled ? activeColor : Colors.grey.withOpacity(0.32),
           width: 0.8,
@@ -196,7 +202,7 @@ class _PeerCardState extends State<_PeerCard>
       );
       textStyle = TextStyle(
         color: enabled ? activeColor : Colors.grey.withOpacity(0.55),
-        fontSize: 11,
+        fontSize: fontSize,
         fontWeight: FontWeight.bold,
       );
     }
@@ -206,7 +212,7 @@ class _PeerCardState extends State<_PeerCard>
       child: Container(
         constraints: minWidth != null ? BoxConstraints(minWidth: minWidth) : null,
         alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        padding: pad,
         decoration: deco,
         child: Text(label, style: textStyle),
       ),
@@ -214,7 +220,7 @@ class _PeerCardState extends State<_PeerCard>
   }
 
   Widget _buildDualModeButtons(Peer peer,
-      {required bool vertical, bool onColoredBg = false}) {
+      {required bool vertical, bool onColoredBg = false, bool large = false}) {
     return Obx(() {
       RdpManager.instance.peerRdpRevision.value;
       final isPureRdp = RdpManager.isPureRdpPeerId(peer.id);
@@ -226,7 +232,8 @@ class _PeerCardState extends State<_PeerCard>
         enabled: hasRdk,
         onTap: () => _connectRdkDirect(peer),
         onColoredBg: onColoredBg,
-        minWidth: vertical ? 50 : 38,
+        large: large,
+        minWidth: large ? 68 : (vertical ? 50 : 38),
       );
       final rdpBtn = _buildModeButton(
         label: 'RDP',
@@ -234,7 +241,8 @@ class _PeerCardState extends State<_PeerCard>
         enabled: hasRdp,
         onTap: () => _connectRdpDirect(peer),
         onColoredBg: onColoredBg,
-        minWidth: vertical ? 50 : 38,
+        large: large,
+        minWidth: large ? 68 : (vertical ? 50 : 38),
       );
       if (vertical) {
         return Column(
@@ -242,7 +250,7 @@ class _PeerCardState extends State<_PeerCard>
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             rdkBtn,
-            const SizedBox(height: 6),
+            SizedBox(height: large ? 10 : 6),
             rdpBtn,
           ],
         );
@@ -436,78 +444,115 @@ class _PeerCardState extends State<_PeerCard>
                 Expanded(
                   child: Container(
                     color: str2color('${peer.id}${peer.platform}', 0x7f),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              if (isAndroid)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 4),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceEvenly,
+                    child: isAndroid
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
                                     crossAxisAlignment:
                                         CrossAxisAlignment.center,
                                     children: [
                                       getPlatformImage(peer.platform, size: 52),
-                                      _buildDualModeButtons(
-                                        peer,
-                                        vertical: true,
-                                        onColoredBg: true,
+                                      const SizedBox(height: 4),
+                                      Tooltip(
+                                        message: name,
+                                        waitDuration:
+                                            const Duration(seconds: 1),
+                                        child: Text(
+                                          name,
+                                          style: const TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 12),
+                                          textAlign: TextAlign.center,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
                                       ),
+                                      if (_showNote(peer))
+                                        Tooltip(
+                                          message: peer.note,
+                                          waitDuration:
+                                              const Duration(seconds: 1),
+                                          child: Text(
+                                            peer.note,
+                                            style: const TextStyle(
+                                                color: Colors.white38,
+                                                fontSize: 10),
+                                            textAlign: TextAlign.center,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
                                     ],
                                   ),
-                                )
-                              else
-                                Container(
-                                  padding: const EdgeInsets.all(6),
-                                  child:
-                                      getPlatformImage(peer.platform, size: 60),
                                 ),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Tooltip(
-                                      message: name,
-                                      waitDuration: const Duration(seconds: 1),
-                                      child: Text(
-                                        name,
-                                        style: const TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 12),
-                                        textAlign: TextAlign.center,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              if (_showNote(peer))
-                                Row(
+                                const SizedBox(width: 8),
+                                _buildDualModeButtons(
+                                  peer,
+                                  vertical: true,
+                                  onColoredBg: true,
+                                  large: true,
+                                ),
+                              ],
+                            ),
+                          )
+                        : Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
                                   children: [
-                                    Expanded(
-                                        child: Tooltip(
-                                      message: peer.note,
-                                      waitDuration: const Duration(seconds: 1),
-                                      child: Text(
-                                        peer.note,
-                                        style: const TextStyle(
-                                            color: Colors.white38,
-                                            fontSize: 10),
-                                        textAlign: TextAlign.center,
-                                        overflow: TextOverflow.ellipsis,
+                                    Container(
+                                      padding: const EdgeInsets.all(6),
+                                      child: getPlatformImage(peer.platform,
+                                          size: 60),
+                                    ),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Tooltip(
+                                            message: name,
+                                            waitDuration:
+                                                const Duration(seconds: 1),
+                                            child: Text(
+                                              name,
+                                              style: const TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 12),
+                                              textAlign: TextAlign.center,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    if (_showNote(peer))
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                              child: Tooltip(
+                                            message: peer.note,
+                                            waitDuration:
+                                                const Duration(seconds: 1),
+                                            child: Text(
+                                              peer.note,
+                                              style: const TextStyle(
+                                                  color: Colors.white38,
+                                                  fontSize: 10),
+                                              textAlign: TextAlign.center,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ))
+                                        ],
                                       ),
-                                    ))
                                   ],
-                                ),
+                                ).paddingOnly(top: 4.0, left: 4.0, right: 4.0),
+                              ),
                             ],
-                          ).paddingOnly(top: 4.0, left: 4.0, right: 4.0),
-                        ),
-                      ],
-                    ),
+                          ),
                   ),
                 ),
                 Container(
