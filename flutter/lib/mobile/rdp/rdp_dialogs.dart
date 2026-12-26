@@ -210,38 +210,51 @@ Future<RdpDialogResult?> showRdpConfigDialog(
             return p.host.isNotEmpty;
           }
 
+          final dialogWidth =
+              (MediaQuery.of(ctx).size.width - 80).clamp(280.0, 420.0);
           return AlertDialog(
             title: Text(title),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (showNameField)
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '备注名称（可选）',
-                        isDense: true,
+            content: SizedBox(
+              width: dialogWidth,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (showNameField)
+                      TextField(
+                        controller: nameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '备注名称（可选）',
+                          isDense: true,
+                        ),
                       ),
-                    ),
-                  if (hasPeerContext && !useCustomAddress)
-                    Container(
-                      width: double.infinity,
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.withOpacity(0.08),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                            color: Colors.blue.withOpacity(0.3), width: 0.8),
+                    if (hasPeerContext)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: const Text('自定义独立 RDP 地址'),
+                        subtitle: const Text('兼容老版无复用网关或独立 3389 端口'),
+                        value: useCustomAddress,
+                        onChanged: (v) => setState(() => useCustomAddress = v),
                       ),
-                      child: Text(
-                        inheritedDesc(),
-                        style: TextStyle(
-                            fontSize: 12, color: Colors.blue.shade800),
+                    if (hasPeerContext && !useCustomAddress)
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.blue.withOpacity(0.08),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                              color: Colors.blue.withOpacity(0.3), width: 0.8),
+                        ),
+                        child: Text(
+                          inheritedDesc(),
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.blue.shade800),
+                        ),
                       ),
-                    ),
                   if (useCustomAddress) ...[
                     TextField(
                       controller: hostCtrl,
@@ -399,17 +412,9 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                     value: ignoreCert,
                     onChanged: (v) => setState(() => ignoreCert = v),
                   ),
-                  if (hasPeerContext)
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: const Text('自定义独立 RDP 地址'),
-                      subtitle: const Text('兼容老版无复用网关或独立 3389 端口'),
-                      value: useCustomAddress,
-                      onChanged: (v) => setState(() => useCustomAddress = v),
-                    ),
                 ],
               ),
+            ),
             ),
             actions: [
               TextButton(

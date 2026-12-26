@@ -2290,11 +2290,14 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                       context: context,
                       builder: (ctx) => AlertDialog(
                         title: const Text('本机 RDP 端口'),
-                        content: TextField(
-                          controller: ctrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            hintText: '留空自动读取系统注册表 (默认 3389)',
+                        content: SizedBox(
+                          width: 360,
+                          child: TextField(
+                            controller: ctrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              hintText: '留空自动读取系统注册表 (默认 3389)',
+                            ),
                           ),
                         ),
                         actions: [

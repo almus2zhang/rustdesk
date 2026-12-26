@@ -969,23 +969,31 @@ abstract class BasePeerCard extends StatelessWidget {
                         if (Navigator.canPop(context)) {
                           Navigator.pop(context);
                         }
-                        if (isAndroid) {
+                        if (isRdpSupported) {
                           final initial = await RdpManager.instance
                               .loadPeerRdpProfile(id,
                                   defaultName: peer.alias.isNotEmpty
                                       ? peer.alias
                                       : peer.hostname);
+                          if (!context.mounted) return;
                           final res = await showRdpConfigDialog(
                             context,
                             initial: initial,
+                            peerId: id,
+                            initialCustomAddress:
+                                RdpManager.instance.hasCustomPeerRdpAddress(id),
                             showNameField: false,
                             title: 'RDP 设置 (${peer.id})',
                           );
                           if (res != null) {
-                            await RdpManager.instance
-                                .savePeerRdpProfile(id, res.profile);
+                            await RdpManager.instance.savePeerRdpProfile(
+                              id,
+                              res.profile,
+                              customAddress: res.useCustomAddress,
+                            );
                             if (res.connectNow && context.mounted) {
-                              await connectAndroidRdp(context, res.profile);
+                              await connectAndroidRdp(context, res.profile,
+                                  peerId: id);
                             }
                           }
                         } else {
