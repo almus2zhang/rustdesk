@@ -11,8 +11,8 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Custom build version following GitHub Release tag (e.g. 1.4.6.15 -> 1.4.6.16).
-const String kCustomAppVersion = '1.4.6.16';
+/// Custom build version following GitHub Release tag (e.g. 1.4.6.15).
+const String kCustomAppVersion = '1.4.6.15';
 
 /// Self-hosted OTA manifest URL (same hosting as myfile).
 const String kCustomOtaVersionUrl =
