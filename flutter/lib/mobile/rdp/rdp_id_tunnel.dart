@@ -50,7 +50,7 @@ class RdpIdTunnel {
     int ticks = 0;
     pollTimer = Timer.periodic(const Duration(milliseconds: 250), (t) {
       ticks++;
-      if (ffi.ffiModel.pi.isSet.isTrue) {
+      if (ffi.ffiModel.pi.isSet.value) {
         ready = true;
         t.cancel();
         if (!completer.isCompleted) completer.complete(true);

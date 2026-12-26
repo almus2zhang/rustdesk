@@ -484,7 +484,6 @@ class RdpManager {
   }
 
   Future<RdpProfile> loadPeerRdpProfile(String peerId, {String defaultName = ''}) async {
-    final host = await bind.mainGetPeerOption(id: peerId, key: 'rdp_host');
     final portStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_port');
     final username = await bind.mainGetPeerOption(id: peerId, key: 'rdp_username');
     final password = await bind.mainGetPeerOption(id: peerId, key: 'rdp_password');
