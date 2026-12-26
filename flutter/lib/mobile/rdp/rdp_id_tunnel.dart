@@ -26,16 +26,14 @@ class RdpIdTunnel {
     await tmp.close();
 
     final ffi = FFI(null);
-    bool ready = false;
-    final completer = Completer<bool>();
 
-    // Show a lightweight non-blocking progress toast while establishing tunnel.
+    // Show a lightweight non-blocking progress toast while starting tunnel.
     final messenger = ScaffoldMessenger.maybeOf(context);
     messenger?.hideCurrentSnackBar();
     messenger?.showSnackBar(
       SnackBar(
         content: Text('正在通过 RustDesk ID ($peerId) 建立 RDP 隧道...'),
-        duration: const Duration(seconds: 4),
+        duration: const Duration(seconds: 3),
       ),
     );
 
@@ -45,40 +43,11 @@ class RdpIdTunnel {
       isRdp: false,
     );
 
-    // Poll until peer info is ready (session authenticated) or timeout/closed.
-    Timer? pollTimer;
-    int ticks = 0;
-    pollTimer = Timer.periodic(const Duration(milliseconds: 250), (t) {
-      ticks++;
-      if (ffi.ffiModel.pi.isSet.value) {
-        ready = true;
-        t.cancel();
-        if (!completer.isCompleted) completer.complete(true);
-      } else if (ticks >= 120) {
-        // 30s timeout (allows time for user to enter password if prompted)
-        t.cancel();
-        if (!completer.isCompleted) completer.complete(false);
-      }
-    });
-
-    final ok = await completer.future;
-    pollTimer.cancel();
-
-    if (!ok || !ready) {
-      try {
-        ffi.close();
-        ffi.dialogManager.dismissAll();
-      } catch (_) {}
-      if (context.mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text('建立 RustDesk ID ($peerId) RDP 隧道超时或已取消'),
-            backgroundColor: Colors.red.shade700,
-          ),
-        );
-      }
-      return null;
-    }
+    // Wait briefly for Rust io_loop to initialize its session command channel
+    // before registering the local port-forward listener.
+    // Note: RustDesk's PortForward mode connects & authenticates lazily when
+    // the local TCP listener (127.0.0.1:localPort) accepts FreeRDP / mstsc.
+    await Future.delayed(const Duration(milliseconds: 300));
 
     try {
       await bind.sessionAddPortForward(
@@ -88,7 +57,7 @@ class RdpIdTunnel {
         remotePort: remoteRdpPort,
       );
       // Give the local TCP listener a brief moment to bind.
-      await Future.delayed(const Duration(milliseconds: 300));
+      await Future.delayed(const Duration(milliseconds: 250));
       return RdpIdTunnel._(peerId, localPort, ffi);
     } catch (e) {
       try {
