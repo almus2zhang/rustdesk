@@ -482,9 +482,14 @@ async fn handle_service_gateway_conn(
             let first_seq: u64 = parse_query_param(query, "seq")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
-            let rdp_port: u16 = parse_query_param(query, "rdp_port")
+            let req_rdp_port: u16 = parse_query_param(query, "rdp_port")
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(3389);
+                .unwrap_or(0);
+            let rdp_port: u16 = if req_rdp_port == 0 || req_rdp_port == 3389 {
+                crate::rendezvous_mediator::get_local_rdp_port()
+            } else {
+                req_rdp_port
+            };
             let mut content_length: usize = 0;
             for line in lines {
                 if let Some((k, v)) = line.split_once(':') {

@@ -1602,6 +1602,10 @@ impl Connection {
         if pf.host.is_empty() {
             pf.host = "localhost".to_owned();
         }
+        #[cfg(windows)]
+        if (pf.host == "localhost" || pf.host == "127.0.0.1") && pf.port == 3389 {
+            pf.port = crate::rendezvous_mediator::get_local_rdp_port() as i32;
+        }
         (format!("{}:{}", pf.host, pf.port), is_rdp)
     }
 

@@ -2271,6 +2271,60 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                     }
                   },
                 ),
+              if (!isWeb && isWindows) divider,
+              if (!isWeb && isWindows)
+                listTile(
+                  icon: Icons.desktop_windows_outlined,
+                  title: '本机 RDP 端口',
+                  trailing: Text(
+                    bind.mainGetOptionSync(key: 'rdp-port').trim().isEmpty
+                        ? '自动 (注册表/3389)'
+                        : bind.mainGetOptionSync(key: 'rdp-port').trim(),
+                    style: TextStyle(fontSize: _kContentFontSize),
+                  ),
+                  onTap: () async {
+                    final cur =
+                        bind.mainGetOptionSync(key: 'rdp-port').trim();
+                    final ctrl = TextEditingController(text: cur);
+                    final res = await showDialog<String>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('本机 RDP 端口'),
+                        content: TextField(
+                          controller: ctrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            hintText: '留空自动读取系统注册表 (默认 3389)',
+                          ),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: Text(translate('Cancel')),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                Navigator.pop(ctx, ctrl.text.trim()),
+                            child: Text(translate('OK')),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (res != null) {
+                      if (res.isEmpty) {
+                        await bind.mainSetOption(key: 'rdp-port', value: '');
+                        setState(() {});
+                      } else {
+                        final p = int.tryParse(res);
+                        if (p != null && p > 0 && p <= 65535) {
+                          await bind.mainSetOption(
+                              key: 'rdp-port', value: '$p');
+                          setState(() {});
+                        }
+                      }
+                    }
+                  },
+                ),
               if (!isWeb) divider,
               if (!isWeb)
                 Builder(

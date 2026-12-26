@@ -787,12 +787,28 @@ fn is_rdp_client_hello(buf: &[u8]) -> bool {
 }
 
 #[cfg(windows)]
+pub fn get_local_rdp_port() -> u16 {
+    if let Ok(p) = Config::get_option("rdp-port").trim().parse::<u16>() {
+        if p > 0 {
+            return p;
+        }
+    }
+    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
+    if let Ok(key) = hklm.open_subkey(
+        r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp",
+    ) {
+        if let Ok(port) = key.get_value::<u32, _>("PortNumber") {
+            if port > 0 && port <= 65535 {
+                return port as u16;
+            }
+        }
+    }
+    3389
+}
+
+#[cfg(windows)]
 async fn forward_to_local_rdp(mut client: tokio::net::TcpStream, peer: SocketAddr) {
-    let rdp_port: u16 = Config::get_option("rdp-port")
-        .parse::<u16>()
-        .ok()
-        .filter(|&p| p > 0)
-        .unwrap_or(3389);
+    let rdp_port = get_local_rdp_port();
     let rdp_addr = SocketAddr::from(([127, 0, 0, 1], rdp_port));
     match tokio::time::timeout(
         Duration::from_secs(5),
