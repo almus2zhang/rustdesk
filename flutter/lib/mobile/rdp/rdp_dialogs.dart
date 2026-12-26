@@ -6,6 +6,38 @@ import 'package:flutter_hbb/desktop/rdp/windows_rdp_launcher.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart';
 import 'package:flutter_hbb/mobile/rdp/rdp_id_tunnel.dart';
 import 'package:flutter_hbb/mobile/rdp/rdp_manager.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+
+/// Branded "Rdesk" button label using the Rust gear-R logo + "desk".
+Widget buildRdeskLabel({
+  required Color color,
+  required double fontSize,
+  double? iconSize,
+}) {
+  final sz = iconSize ?? (fontSize + 3.5);
+  return Row(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.center,
+    children: [
+      SvgPicture.asset(
+        'assets/rust-logo-blk.svg',
+        width: sz,
+        height: sz,
+        colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+      ),
+      const SizedBox(width: 1),
+      Text(
+        'desk',
+        style: TextStyle(
+          color: color,
+          fontSize: fontSize,
+          fontWeight: FontWeight.bold,
+          height: 1.0,
+        ),
+      ),
+    ],
+  );
+}
 
 Future<void> connectAndroidRdp(
   BuildContext context,
@@ -493,9 +525,11 @@ Future<String?> showDualConnectChoiceDialog(
                           padding: const EdgeInsets.symmetric(vertical: 12),
                         ),
                         onPressed: () => pick('rdk'),
-                        child: const Text('RDK',
-                            style: TextStyle(
-                                fontSize: 15, fontWeight: FontWeight.bold)),
+                        child: buildRdeskLabel(
+                          color: Colors.white,
+                          fontSize: 15,
+                          iconSize: 19,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 12),

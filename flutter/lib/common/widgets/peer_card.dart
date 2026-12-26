@@ -167,14 +167,15 @@ class _PeerCardState extends State<_PeerCard>
     bool onColoredBg = false,
     bool large = false,
     double? minWidth,
+    bool useRdeskLogo = false,
   }) {
     final radius = large ? 7.0 : 5.0;
     final fontSize = large ? 13.0 : 11.0;
     final pad = large
-        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 7)
-        : const EdgeInsets.symmetric(horizontal: 7, vertical: 3);
+        ? const EdgeInsets.symmetric(horizontal: 10, vertical: 7)
+        : const EdgeInsets.symmetric(horizontal: 6, vertical: 3);
     final BoxDecoration deco;
-    final TextStyle textStyle;
+    final Color fgColor;
     if (onColoredBg) {
       deco = BoxDecoration(
         color: enabled ? activeColor : Colors.black.withOpacity(0.22),
@@ -184,11 +185,7 @@ class _PeerCardState extends State<_PeerCard>
           width: 0.9,
         ),
       );
-      textStyle = TextStyle(
-        color: enabled ? Colors.white : Colors.white38,
-        fontSize: fontSize,
-        fontWeight: FontWeight.bold,
-      );
+      fgColor = enabled ? Colors.white : Colors.white38;
     } else {
       deco = BoxDecoration(
         color: enabled
@@ -200,12 +197,13 @@ class _PeerCardState extends State<_PeerCard>
           width: 0.8,
         ),
       );
-      textStyle = TextStyle(
-        color: enabled ? activeColor : Colors.grey.withOpacity(0.55),
-        fontSize: fontSize,
-        fontWeight: FontWeight.bold,
-      );
+      fgColor = enabled ? activeColor : Colors.grey.withOpacity(0.55);
     }
+    final textStyle = TextStyle(
+      color: fgColor,
+      fontSize: fontSize,
+      fontWeight: FontWeight.bold,
+    );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: enabled ? onTap : () {},
@@ -214,7 +212,13 @@ class _PeerCardState extends State<_PeerCard>
         alignment: Alignment.center,
         padding: pad,
         decoration: deco,
-        child: Text(label, style: textStyle),
+        child: useRdeskLogo
+            ? buildRdeskLabel(
+                color: fgColor,
+                fontSize: fontSize,
+                iconSize: large ? 16.5 : 14.0,
+              )
+            : Text(label, style: textStyle),
       ),
     );
   }
@@ -227,13 +231,14 @@ class _PeerCardState extends State<_PeerCard>
       final hasRdk = !isPureRdp;
       final hasRdp = isPureRdp || RdpManager.instance.hasPeerRdpConfig(peer.id);
       final rdkBtn = _buildModeButton(
-        label: 'RDK',
+        label: 'Rdesk',
+        useRdeskLogo: true,
         activeColor: Colors.teal.shade600,
         enabled: hasRdk,
         onTap: () => _connectRdkDirect(peer),
         onColoredBg: onColoredBg,
         large: large,
-        minWidth: large ? 68 : (vertical ? 50 : 38),
+        minWidth: large ? 76 : (vertical ? 58 : 48),
       );
       final rdpBtn = _buildModeButton(
         label: 'RDP',
@@ -242,7 +247,7 @@ class _PeerCardState extends State<_PeerCard>
         onTap: () => _connectRdpDirect(peer),
         onColoredBg: onColoredBg,
         large: large,
-        minWidth: large ? 68 : (vertical ? 50 : 38),
+        minWidth: large ? 76 : (vertical ? 58 : 42),
       );
       if (vertical) {
         return Column(

@@ -737,15 +737,12 @@ class _ConnectionPageState extends State<ConnectionPage> {
                             ),
                           ),
                           onPressed: enableRdk ? onConnect : null,
-                          child: Text(
-                            'RDK',
-                            style: TextStyle(
-                              color: enableRdk
-                                  ? Colors.teal.shade700
-                                  : Colors.grey.withOpacity(0.55),
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                            ),
+                          child: buildRdeskLabel(
+                            color: enableRdk
+                                ? Colors.teal.shade700
+                                : Colors.grey.withOpacity(0.55),
+                            fontSize: 13,
+                            iconSize: 16.5,
                           ),
                         ),
                         const SizedBox(width: 6),
