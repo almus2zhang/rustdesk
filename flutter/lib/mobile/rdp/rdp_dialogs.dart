@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/desktop/rdp/windows_rdp_launcher.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart';
+import 'package:flutter_hbb/mobile/rdp/rdp_id_tunnel.dart';
 import 'package:flutter_hbb/mobile/rdp/rdp_manager.dart';
 
 Future<void> connectAndroidRdp(
@@ -12,52 +13,104 @@ Future<void> connectAndroidRdp(
   String? peerId,
 }) async {
   var target = profile;
-  if (!target.hasCredentials) {
+  final isIdTunnel = peerId != null &&
+      !RdpManager.instance.hasCustomPeerRdpAddress(peerId) &&
+      RdpManager.isRustDeskIdPeer(peerId);
+
+  final needsConfig = isIdTunnel
+      ? (target.username.trim().isEmpty || target.password.isEmpty)
+      : !target.hasCredentials;
+  if (needsConfig) {
     final res = await showRdpConfigDialog(
       context,
       initial: target,
+      peerId: peerId,
+      initialCustomAddress:
+          peerId != null && RdpManager.instance.hasCustomPeerRdpAddress(peerId),
       showNameField: peerId == null,
       title: peerId != null ? 'RDP 设置 ($peerId)' : 'RDP 设置',
     );
     if (res == null) return;
     if (peerId != null) {
-      await RdpManager.instance.savePeerRdpProfile(peerId, res.profile);
+      await RdpManager.instance.savePeerRdpProfile(
+        peerId,
+        res.profile,
+        customAddress: res.useCustomAddress,
+      );
     } else {
       await RdpManager.instance.saveProfile(res.profile);
     }
     if (!res.connectNow || !context.mounted) return;
     target = res.profile;
   }
+
   await RdpManager.instance.saveLastConnectMeta(
     mode: peerId != null ? 'dual' : 'rdp',
     targetId: peerId ?? target.syntheticPeerId,
     displayAddress: peerId ?? target.addressDisplay,
   );
   if (!context.mounted) return;
+
+  // For RustDesk ID peers (9-digit, 10-digit, or custom ID) without a custom
+  // override address, open a native RustDesk PortForward tunnel to remote 3389.
+  RdpIdTunnel? idTunnel;
+  final useIdTunnelNow = peerId != null &&
+      !RdpManager.instance.hasCustomPeerRdpAddress(peerId) &&
+      RdpManager.isRustDeskIdPeer(peerId);
+  if (useIdTunnelNow || (isIdTunnel && target.host.isEmpty)) {
+    idTunnel = await RdpIdTunnel.open(
+      context,
+      peerId: peerId!,
+      remoteRdpPort: target.rdpInnerPort,
+    );
+    if (idTunnel == null || !context.mounted) return;
+    target = target.copyWith(
+      host: '127.0.0.1',
+      port: idTunnel.localPort,
+      useDnsTxt: false,
+      useAviTunnel: false,
+    );
+  }
+
   if (!kIsWeb && Platform.isWindows) {
-    await WindowsRdpLauncher.launch(context, target);
+    await WindowsRdpLauncher.launch(
+      context,
+      target,
+      onExit: idTunnel != null ? () => idTunnel!.close() : null,
+    );
     return;
   }
-  await Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (BuildContext context) => RemotePage(
-        id: target.displayTitle,
-        rdpProfile: target,
+  try {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (BuildContext context) => RemotePage(
+          id: target.displayTitle,
+          rdpProfile: target,
+        ),
       ),
-    ),
-  );
+    );
+  } finally {
+    await idTunnel?.close();
+  }
 }
 
 class RdpDialogResult {
   final RdpProfile profile;
   final bool connectNow;
-  const RdpDialogResult(this.profile, {required this.connectNow});
+  final bool useCustomAddress;
+  const RdpDialogResult(
+    this.profile, {
+    required this.connectNow,
+    this.useCustomAddress = true,
+  });
 }
 
 Future<RdpDialogResult?> showRdpConfigDialog(
   BuildContext context, {
   required RdpProfile initial,
+  String? peerId,
+  bool initialCustomAddress = true,
   bool showNameField = true,
   bool showConnectButton = true,
   String title = 'RDP 设置',
@@ -71,6 +124,8 @@ Future<RdpDialogResult?> showRdpConfigDialog(
   final customWCtrl = TextEditingController(text: '${initial.customWidth}');
   final customHCtrl = TextEditingController(text: '${initial.customHeight}');
 
+  final hasPeerContext = peerId != null && peerId.trim().isNotEmpty;
+  bool useCustomAddress = !hasPeerContext || initialCustomAddress;
   bool useDnsTxt = initial.useDnsTxt;
   bool useAviTunnel = initial.useAviTunnel;
   String resMode = initial.resolutionMode;
@@ -83,21 +138,50 @@ Future<RdpDialogResult?> showRdpConfigDialog(
   const dpiOptions = [100, 125, 150, 175, 200, 225, 250, 300];
   if (!dpiOptions.contains(dpiScale)) dpiScale = 200;
 
+  String inheritedDesc() {
+    if (!hasPeerContext) return '';
+    if (RdpManager.isRustDeskIdPeer(peerId)) {
+      return '通过 RustDesk ID ($peerId) 加密隧道转发至 3389（兼容老版）';
+    }
+    final ep = RdpManager.deriveEndpointFromPeerId(peerId);
+    if (ep.useAviTunnel) {
+      return '自动复用条目 AVI 通道：${ep.useDnsTxt ? 'txt:${ep.host}' : '${ep.host}:${ep.port}'}';
+    }
+    if (ep.useDnsTxt) {
+      return '自动复用条目 STUN TXT 地址：txt:${ep.host}（同端口转 3389）';
+    }
+    return '自动复用条目直连地址：${ep.host}:${ep.port}（同端口转 3389）';
+  }
+
   return showDialog<RdpDialogResult>(
     context: context,
     builder: (ctx) {
       return StatefulBuilder(
         builder: (ctx, setState) {
           RdpProfile buildProfile() {
-            var host = hostCtrl.text.trim();
-            var port = int.tryParse(portCtrl.text.trim()) ?? 3389;
-            // Support pasted host:port when not using DNS TXT
-            if (!useDnsTxt && host.contains(':') && !host.startsWith('[')) {
-              final idx = host.lastIndexOf(':');
-              final maybePort = int.tryParse(host.substring(idx + 1));
-              if (maybePort != null && maybePort > 0 && maybePort <= 65535) {
-                host = host.substring(0, idx);
-                port = maybePort;
+            String host;
+            int port;
+            bool finalTxt;
+            bool finalAvi;
+            if (hasPeerContext && !useCustomAddress) {
+              final ep = RdpManager.deriveEndpointFromPeerId(peerId);
+              host = ep.host;
+              port = ep.port;
+              finalTxt = ep.useDnsTxt;
+              finalAvi = ep.useAviTunnel;
+            } else {
+              host = hostCtrl.text.trim();
+              port = int.tryParse(portCtrl.text.trim()) ?? 3389;
+              finalTxt = useDnsTxt;
+              finalAvi = useAviTunnel;
+              // Support pasted host:port when not using DNS TXT
+              if (!finalTxt && host.contains(':') && !host.startsWith('[')) {
+                final idx = host.lastIndexOf(':');
+                final maybePort = int.tryParse(host.substring(idx + 1));
+                if (maybePort != null && maybePort > 0 && maybePort <= 65535) {
+                  host = host.substring(0, idx);
+                  port = maybePort;
+                }
               }
             }
             return initial.copyWith(
@@ -107,8 +191,8 @@ Future<RdpDialogResult?> showRdpConfigDialog(
               username: userCtrl.text.trim(),
               password: passCtrl.text,
               domain: domainCtrl.text.trim(),
-              useDnsTxt: useDnsTxt,
-              useAviTunnel: useAviTunnel,
+              useDnsTxt: finalTxt,
+              useAviTunnel: finalAvi,
               resolutionMode: resMode,
               customWidth: int.tryParse(customWCtrl.text.trim()) ?? 1920,
               customHeight: int.tryParse(customHCtrl.text.trim()) ?? 1080,
@@ -117,6 +201,13 @@ Future<RdpDialogResult?> showRdpConfigDialog(
               ignoreCert: ignoreCert,
               enableMic: enableMic,
             );
+          }
+
+          bool canSave(RdpProfile p) {
+            if (hasPeerContext && !useCustomAddress) {
+              return p.username.isNotEmpty;
+            }
+            return p.host.isNotEmpty;
           }
 
           return AlertDialog(
@@ -133,40 +224,64 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                         isDense: true,
                       ),
                     ),
-                  TextField(
-                    controller: hostCtrl,
-                    decoration: InputDecoration(
-                      labelText: useDnsTxt ? 'DNS TXT 域名' : '主机地址 (IP 或域名)',
-                      hintText: useDnsTxt ? '例如: rdp.example.com' : '例如: 192.168.1.10',
-                      isDense: true,
+                  if (hasPeerContext && !useCustomAddress)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                            color: Colors.blue.withOpacity(0.3), width: 0.8),
+                      ),
+                      child: Text(
+                        inheritedDesc(),
+                        style: TextStyle(
+                            fontSize: 12, color: Colors.blue.shade800),
+                      ),
                     ),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text('启用 DNS TXT 解析'),
-                    subtitle: const Text('从域名 TXT 记录自动解析 IP:端口'),
-                    value: useDnsTxt,
-                    onChanged: (v) => setState(() => useDnsTxt = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text('启用伪装 AVI 加速通道'),
-                    subtitle: const Text('经被控端 AVI 端口伪装流转发至本机 3389'),
-                    value: useAviTunnel,
-                    onChanged: (v) => setState(() => useAviTunnel = v),
-                  ),
-                  if (!useDnsTxt)
+                  if (useCustomAddress) ...[
                     TextField(
-                      controller: portCtrl,
-                      keyboardType: TextInputType.number,
+                      controller: hostCtrl,
                       decoration: InputDecoration(
-                        labelText: useAviTunnel ? 'AVI 通道端口' : '端口',
-                        hintText: useAviTunnel ? '被控端 web-avi-port' : '3389',
+                        labelText:
+                            useDnsTxt ? 'DNS TXT 域名' : '主机地址 (IP 或域名)',
+                        hintText: useDnsTxt
+                            ? '例如: rdp.example.com'
+                            : '例如: 192.168.1.10',
                         isDense: true,
                       ),
                     ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('启用 DNS TXT 解析'),
+                      subtitle: const Text('从域名 TXT 记录自动解析 IP:端口'),
+                      value: useDnsTxt,
+                      onChanged: (v) => setState(() => useDnsTxt = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('启用伪装 AVI 加速通道'),
+                      subtitle: const Text('经被控端 AVI 端口伪装流转发至本机 3389'),
+                      value: useAviTunnel,
+                      onChanged: (v) => setState(() => useAviTunnel = v),
+                    ),
+                    if (!useDnsTxt)
+                      TextField(
+                        controller: portCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: useAviTunnel ? 'AVI 通道端口' : '端口',
+                          hintText:
+                              useAviTunnel ? '被控端 web-avi-port' : '3389',
+                          isDense: true,
+                        ),
+                      ),
+                  ],
                   TextField(
                     controller: userCtrl,
                     decoration: const InputDecoration(
@@ -284,6 +399,15 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                     value: ignoreCert,
                     onChanged: (v) => setState(() => ignoreCert = v),
                   ),
+                  if (hasPeerContext)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('自定义独立 RDP 地址'),
+                      subtitle: const Text('兼容老版无复用网关或独立 3389 端口'),
+                      value: useCustomAddress,
+                      onChanged: (v) => setState(() => useCustomAddress = v),
+                    ),
                 ],
               ),
             ),
@@ -295,8 +419,12 @@ Future<RdpDialogResult?> showRdpConfigDialog(
               TextButton(
                 onPressed: () {
                   final p = buildProfile();
-                  if (p.host.isEmpty) return;
-                  Navigator.of(ctx).pop(RdpDialogResult(p, connectNow: false));
+                  if (!canSave(p)) return;
+                  Navigator.of(ctx).pop(RdpDialogResult(
+                    p,
+                    connectNow: false,
+                    useCustomAddress: useCustomAddress,
+                  ));
                 },
                 child: const Text('保存'),
               ),
@@ -304,8 +432,12 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                 ElevatedButton(
                   onPressed: () {
                     final p = buildProfile();
-                    if (p.host.isEmpty) return;
-                    Navigator.of(ctx).pop(RdpDialogResult(p, connectNow: true));
+                    if (!canSave(p)) return;
+                    Navigator.of(ctx).pop(RdpDialogResult(
+                      p,
+                      connectNow: true,
+                      useCustomAddress: useCustomAddress,
+                    ));
                   },
                   child: const Text('保存并连接'),
                 ),

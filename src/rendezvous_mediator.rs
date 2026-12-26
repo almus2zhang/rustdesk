@@ -771,6 +771,182 @@ fn get_direct_port() -> i32 {
     port
 }
 
+#[cfg(windows)]
+fn direct_backend_port(public_port: u16) -> u16 {
+    if public_port <= 55000 {
+        public_port + 10000
+    } else {
+        public_port - 10000
+    }
+}
+
+#[cfg(windows)]
+fn is_rdp_client_hello(buf: &[u8]) -> bool {
+    // TPKT header (0x03, 0x00, len_hi, len_lo) + X.224 Connection Request (LI, 0xE0)
+    buf.len() >= 6 && buf[0] == 0x03 && buf[1] == 0x00 && buf[5] == 0xE0
+}
+
+#[cfg(windows)]
+async fn forward_to_local_rdp(mut client: tokio::net::TcpStream, peer: SocketAddr) {
+    let rdp_port: u16 = Config::get_option("rdp-port")
+        .parse::<u16>()
+        .ok()
+        .filter(|&p| p > 0)
+        .unwrap_or(3389);
+    let rdp_addr = SocketAddr::from(([127, 0, 0, 1], rdp_port));
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::TcpStream::connect(rdp_addr),
+    )
+    .await
+    {
+        Ok(Ok(mut rdp)) => {
+            rdp.set_nodelay(true).ok();
+            log::info!("Direct/RDP mux: forwarding RDP from {} -> {}", peer, rdp_addr);
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut rdp).await;
+        }
+        Ok(Err(e)) => {
+            log::warn!(
+                "Direct/RDP mux: failed to connect local RDP {} for {}: {}",
+                rdp_addr,
+                peer,
+                e
+            );
+        }
+        Err(_) => {
+            log::warn!(
+                "Direct/RDP mux: timeout connecting local RDP {} for {}",
+                rdp_addr,
+                peer
+            );
+        }
+    }
+}
+
+/// Runs in Windows `--service` (Session 0) so RDP connections multiplexed on the
+/// RustDesk direct-access / STUN port never drop when `--server` restarts across
+/// Console / LogonUI / RDP session transitions.
+/// - Peeks first 6 bytes (200ms): TPKT+X.224 (`03 00 .. .. .. E0`) -> local `127.0.0.1:3389`.
+/// - Otherwise (RustDesk direct where server speaks first) -> proxies to `--server` on
+///   `127.0.0.1:direct_backend_port(port)`.
+#[cfg(windows)]
+pub fn start_service_direct_gateway() {
+    static SERVICE_DIRECT_STARTED: std::sync::Once = std::sync::Once::new();
+    SERVICE_DIRECT_STARTED.call_once(|| {
+        tokio::spawn(async move {
+            let mut listener: Option<tokio::net::TcpListener> = None;
+            let mut bound_port: u16 = 0;
+            loop {
+                let stun_enabled = option2bool(
+                    crate::stun_nat::OPTION_STUN_ENABLED,
+                    &Config::get_option(crate::stun_nat::OPTION_STUN_ENABLED),
+                );
+                let direct_enabled = option2bool(
+                    OPTION_DIRECT_SERVER,
+                    &Config::get_option(OPTION_DIRECT_SERVER),
+                );
+                let disabled = (!direct_enabled && !stun_enabled)
+                    || option2bool("stop-service", &Config::get_option("stop-service"));
+                let want_port = get_direct_port() as u16;
+
+                if disabled {
+                    if listener.is_some() {
+                        log::info!("Service direct/RDP gateway stopped (disabled)");
+                        listener = None;
+                        bound_port = 0;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+
+                if listener.is_none() || bound_port != want_port {
+                    listener = None;
+                    match crate::stun_nat::listen_any_reusable(want_port).await {
+                        Ok(l) => {
+                            bound_port = want_port;
+                            log::info!(
+                                "Service direct/RDP gateway listening on 0.0.0.0:{} (backend 127.0.0.1:{})",
+                                bound_port,
+                                direct_backend_port(bound_port)
+                            );
+                            listener = Some(l);
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "Service direct/RDP gateway failed to bind 0.0.0.0:{}: {}",
+                                want_port,
+                                e
+                            );
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            continue;
+                        }
+                    }
+                }
+
+                if let Some(l) = listener.as_ref() {
+                    let cur_port = bound_port;
+                    match tokio::time::timeout(Duration::from_secs(1), l.accept()).await {
+                        Ok(Ok((mut client, peer))) => {
+                            client.set_nodelay(true).ok();
+                            tokio::spawn(async move {
+                                let mut peek_buf = [0u8; 6];
+                                let is_rdp = match tokio::time::timeout(
+                                    Duration::from_millis(200),
+                                    client.peek(&mut peek_buf),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(n)) => is_rdp_client_hello(&peek_buf[..n]),
+                                    _ => false,
+                                };
+                                if is_rdp {
+                                    forward_to_local_rdp(client, peer).await;
+                                    return;
+                                }
+                                let backend_addr =
+                                    SocketAddr::from(([127, 0, 0, 1], direct_backend_port(cur_port)));
+                                match tokio::time::timeout(
+                                    Duration::from_secs(5),
+                                    tokio::net::TcpStream::connect(backend_addr),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(mut backend)) => {
+                                        backend.set_nodelay(true).ok();
+                                        let _ = tokio::io::copy_bidirectional(
+                                            &mut client,
+                                            &mut backend,
+                                        )
+                                        .await;
+                                    }
+                                    Ok(Err(e)) => {
+                                        log::warn!(
+                                            "Service direct gateway backend {} err: {}",
+                                            backend_addr,
+                                            e
+                                        );
+                                    }
+                                    Err(_) => {
+                                        log::warn!(
+                                            "Service direct gateway backend {} timeout",
+                                            backend_addr
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                        Ok(Err(e)) => {
+                            log::warn!("Service direct gateway accept err: {}", e);
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        });
+    });
+}
+
 async fn direct_server(server: ServerPtr) {
     #[cfg(target_os = "windows")]
     crate::server::web_server::start_web_avi_server(server.clone());
@@ -779,6 +955,7 @@ async fn direct_server(server: ServerPtr) {
     let mut listener = None;
     let mut port = 0;
     let mut listening_for_stun = false;
+    let mut listening_behind_service = false;
     loop {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let stun_enabled = option2bool(
@@ -794,7 +971,23 @@ async fn direct_server(server: ServerPtr) {
             || option2bool("stop-service", &Config::get_option("stop-service"));
         if !disabled && listener.is_none() {
             port = get_direct_port();
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(windows)]
+            let use_service_gateway =
+                crate::ipc::connect(200, crate::POSTFIX_SERVICE).await.is_ok();
+            #[cfg(not(windows))]
+            let use_service_gateway = false;
+            #[cfg(windows)]
+            let listen_res = if use_service_gateway {
+                let bp = direct_backend_port(port as u16);
+                tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], bp)))
+                    .await
+                    .map_err(hbb_common::anyhow::Error::from)
+            } else if stun_enabled {
+                crate::stun_nat::listen_any_reusable(port as _).await
+            } else {
+                hbb_common::tcp::listen_any(port as _).await
+            };
+            #[cfg(all(not(windows), not(any(target_os = "android", target_os = "ios"))))]
             let listen_res = if stun_enabled {
                 crate::stun_nat::listen_any_reusable(port as _).await
             } else {
@@ -806,10 +999,12 @@ async fn direct_server(server: ServerPtr) {
                 Ok(l) => {
                     listener = Some(l);
                     listening_for_stun = stun_enabled;
+                    listening_behind_service = use_service_gateway;
                     log::info!(
-                        "Direct server listening on: {:?} (stun_reuse={})",
+                        "Direct server listening on: {:?} (stun_reuse={}, behind_service={})",
                         listener.as_ref().map(|l| l.local_addr()),
-                        listening_for_stun
+                        listening_for_stun,
+                        listening_behind_service
                     );
                 }
                 Err(err) => {
@@ -841,7 +1036,27 @@ async fn direct_server(server: ServerPtr) {
                     .local_addr()
                     .unwrap_or(Config::get_any_listen_addr(true));
                 let server = server.clone();
+                let behind_svc = listening_behind_service;
                 tokio::spawn(async move {
+                    #[cfg(windows)]
+                    if !behind_svc {
+                        let mut peek_buf = [0u8; 6];
+                        let is_rdp = match tokio::time::timeout(
+                            Duration::from_millis(200),
+                            stream.peek(&mut peek_buf),
+                        )
+                        .await
+                        {
+                            Ok(Ok(n)) => is_rdp_client_hello(&peek_buf[..n]),
+                            _ => false,
+                        };
+                        if is_rdp {
+                            forward_to_local_rdp(stream, addr).await;
+                            return;
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    let _ = behind_svc;
                     allow_err!(
                         crate::server::create_tcp_connection(
                             server,

@@ -10,7 +10,11 @@ import 'package:flutter_hbb/mobile/rdp/rdp_manager.dart';
 /// Launches native Windows `mstsc.exe` with optional DNS TXT (STUN) resolution
 /// and AVI-disguised HTTP tunnel (`/t/rdp-<id>/live.avi` -> local loopback proxy).
 class WindowsRdpLauncher {
-  static Future<void> launch(BuildContext context, RdpProfile profile) async {
+  static Future<void> launch(
+    BuildContext context,
+    RdpProfile profile, {
+    Future<void> Function()? onExit,
+  }) async {
     String targetHost = profile.host.trim();
     int targetPort = profile.port;
 
@@ -113,9 +117,19 @@ class WindowsRdpLauncher {
             );
           } catch (_) {}
         }
+        if (onExit != null) {
+          try {
+            await onExit();
+          } catch (_) {}
+        }
       });
     } catch (e) {
       await aviProxy?.stop();
+      if (onExit != null) {
+        try {
+          await onExit();
+        } catch (_) {}
+      }
       if (context.mounted) {
         _showMsg(context, '启动 RDP 失败: $e', isError: true);
       }

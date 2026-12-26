@@ -352,9 +352,82 @@ class RdpManager {
     return null;
   }
 
-  bool hasPeerRdpConfig(String peerId) {
+  /// True when [peerId] is a RustDesk ID (9-digit, 10-digit, or custom ID)
+  /// rather than a direct IP/domain/txt:/avi: address.
+  static bool isRustDeskIdPeer(String peerId) {
+    final s = peerId.trim();
+    if (s.isEmpty || isPureRdpPeerId(s)) return false;
+    final lower = s.toLowerCase();
+    if (lower.startsWith('txt:') ||
+        lower.startsWith('avi:') ||
+        lower.startsWith('rdp://') ||
+        lower.startsWith('rdptxt://') ||
+        lower.startsWith('rdpavi://') ||
+        lower.startsWith('http://') ||
+        lower.startsWith('https://')) {
+      return false;
+    }
+    if (s.contains('.') || s.contains(':')) return false;
+    return true;
+  }
+
+  /// Derive default (host, port, useDnsTxt, useAviTunnel) directly from a peerId
+  /// so RDK and RDP share a single address/port without duplicate config.
+  static ({String host, int port, bool useDnsTxt, bool useAviTunnel})
+      deriveEndpointFromPeerId(String peerId) {
+    final raw = peerId.trim();
+    if (isRustDeskIdPeer(raw)) {
+      return (host: '', port: 3389, useDnsTxt: false, useAviTunnel: false);
+    }
+    var work = raw;
+    bool useAvi = false;
+    bool useTxt = false;
+    final lower0 = work.toLowerCase();
+    if (lower0.startsWith('avi:')) {
+      useAvi = true;
+      work = work.substring(4).trim();
+    }
+    if (work.toLowerCase().startsWith('txt:')) {
+      useTxt = true;
+      work = work.substring(4).trim();
+    }
+    String host = work;
+    int port = useAvi ? 21120 : 21118;
+    if (!useTxt) {
+      if (work.startsWith('[')) {
+        final end = work.indexOf(']');
+        if (end > 1 && end + 2 < work.length && work[end + 1] == ':') {
+          final p = int.tryParse(work.substring(end + 2));
+          if (p != null && p > 0 && p <= 65535) {
+            host = work.substring(1, end);
+            port = p;
+          }
+        }
+      } else {
+        final idx = work.lastIndexOf(':');
+        if (idx > 0 && idx + 1 < work.length) {
+          final p = int.tryParse(work.substring(idx + 1));
+          if (p != null && p > 0 && p <= 65535) {
+            host = work.substring(0, idx);
+            port = p;
+          }
+        }
+      }
+    }
+    return (host: host, port: port, useDnsTxt: useTxt, useAviTunnel: useAvi);
+  }
+
+  bool hasCustomPeerRdpAddress(String peerId) {
     if (peerId.trim().isEmpty || isPureRdpPeerId(peerId)) return false;
     return bind.mainGetPeerOptionSync(id: peerId, key: 'rdp_host').trim().isNotEmpty;
+  }
+
+  bool hasPeerRdpConfig(String peerId) {
+    if (peerId.trim().isEmpty || isPureRdpPeerId(peerId)) return false;
+    final host = bind.mainGetPeerOptionSync(id: peerId, key: 'rdp_host').trim();
+    if (host.isNotEmpty) return true;
+    final user = bind.mainGetPeerOptionSync(id: peerId, key: 'rdp_username').trim();
+    return user.isNotEmpty;
   }
 
   /// Remembered default connection mode for a dual-config peer:
@@ -427,16 +500,29 @@ class RdpManager {
     final ignoreCertStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_ignore_cert');
     final enableMicStr = await bind.mainGetPeerOption(id: peerId, key: 'rdp_enable_mic');
 
+    final savedHost =
+        (await bind.mainGetPeerOption(id: peerId, key: 'rdp_host')).trim();
+    final derived = deriveEndpointFromPeerId(peerId);
+    final useCustomAddr = savedHost.isNotEmpty;
+
+    final host = useCustomAddr ? savedHost : derived.host;
+    final port = useCustomAddr
+        ? (int.tryParse(portStr) ?? 3389)
+        : derived.port;
+    final useDnsTxt = useCustomAddr ? (useDnsTxtStr == 'Y') : derived.useDnsTxt;
+    final useAviTunnel =
+        useCustomAddr ? (useAviStr == 'Y') : derived.useAviTunnel;
+
     return RdpProfile(
       id: 'peer:$peerId',
       name: defaultName.isNotEmpty ? defaultName : peerId,
       host: host,
-      port: int.tryParse(portStr) ?? 3389,
+      port: port,
       username: username,
       password: password,
       domain: domain,
-      useDnsTxt: useDnsTxtStr == 'Y',
-      useAviTunnel: useAviStr == 'Y',
+      useDnsTxt: useDnsTxt,
+      useAviTunnel: useAviTunnel,
       rdpInnerPort: int.tryParse(innerPortStr) ?? 3389,
       resolutionMode: resMode.isNotEmpty ? resMode : 'auto',
       customWidth: int.tryParse(customW) ?? 1920,
@@ -448,16 +534,26 @@ class RdpManager {
     );
   }
 
-  Future<void> savePeerRdpProfile(String peerId, RdpProfile p) async {
-    await bind.mainSetPeerOption(id: peerId, key: 'rdp_host', value: p.host);
-    await bind.mainSetPeerOption(id: peerId, key: 'rdp_port', value: '${p.port}');
+  Future<void> savePeerRdpProfile(
+    String peerId,
+    RdpProfile p, {
+    bool customAddress = false,
+  }) async {
+    await bind.mainSetPeerOption(
+        id: peerId, key: 'rdp_host', value: customAddress ? p.host : '');
+    await bind.mainSetPeerOption(
+        id: peerId, key: 'rdp_port', value: customAddress ? '${p.port}' : '');
     await bind.mainSetPeerOption(id: peerId, key: 'rdp_username', value: p.username);
     await bind.mainSetPeerOption(id: peerId, key: 'rdp_password', value: p.password);
     await bind.mainSetPeerOption(id: peerId, key: 'rdp_domain', value: p.domain);
     await bind.mainSetPeerOption(
-        id: peerId, key: 'rdp_use_dns_txt', value: p.useDnsTxt ? 'Y' : 'N');
+        id: peerId,
+        key: 'rdp_use_dns_txt',
+        value: (customAddress && p.useDnsTxt) ? 'Y' : 'N');
     await bind.mainSetPeerOption(
-        id: peerId, key: 'rdp_use_avi', value: p.useAviTunnel ? 'Y' : 'N');
+        id: peerId,
+        key: 'rdp_use_avi',
+        value: (customAddress && p.useAviTunnel) ? 'Y' : 'N');
     await bind.mainSetPeerOption(
         id: peerId, key: 'rdp_inner_port', value: '${p.rdpInnerPort}');
     await bind.mainSetPeerOption(id: peerId, key: 'rdp_res_mode', value: p.resolutionMode);
