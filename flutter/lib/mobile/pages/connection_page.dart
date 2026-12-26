@@ -143,21 +143,14 @@ class _ConnectionPageState extends State<ConnectionPage> {
       return (true, true, null, cleanId);
     }
 
-    // 5. Empty or brand-new IP/domain (contains '.' or ':') -> allow adding RDP or RustDesk
+    // 5. Empty -> allow opening standalone RDP config dialog
     if (raw.isEmpty) {
       return (true, true, null, null);
     }
-    final isKnownRustDeskPeer = _allPeersLoader.peers.any((p) =>
-        p.id.replaceAll(' ', '') == cleanId.replaceAll(' ', ''));
-    if (isKnownRustDeskPeer) {
-      // Pure RustDesk peer in history -> hide RDP button
-      return (false, true, null, null);
-    }
-    if (raw.contains('.') || raw.contains(':')) {
-      return (true, true, null, null);
-    }
-    // Plain RustDesk ID without RDP config -> hide RDP button
-    return (false, true, null, null);
+    // 6. Any non-empty peer ID (9/10-digit ID, IP:port, txt:, avi:, or known peer)
+    //    supports both RDK and RDP (same-port mux / ID tunnel).
+    final targetPeerId = cleanId.isNotEmpty ? cleanId : raw;
+    return (true, true, null, targetPeerId);
   }
 
   @override

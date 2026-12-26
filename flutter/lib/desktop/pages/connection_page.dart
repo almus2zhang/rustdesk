@@ -294,15 +294,10 @@ class _ConnectionPageState extends State<ConnectionPage>
     if (raw.isEmpty) {
       return (true, true, null, null);
     }
-    final isKnownRustDeskPeer = _allPeersLoader.peers.any(
-        (p) => p.id.replaceAll(' ', '') == cleanId.replaceAll(' ', ''));
-    if (isKnownRustDeskPeer) {
-      return (false, true, null, null);
-    }
-    if (raw.contains('.') || raw.contains(':')) {
-      return (true, true, null, null);
-    }
-    return (false, true, null, null);
+    // Any non-empty peer ID (9/10-digit ID, IP:port, txt:, avi:, or known peer)
+    // supports both RDK and RDP (same-port mux / ID tunnel).
+    final targetPeerId = cleanId.isNotEmpty ? cleanId : raw;
+    return (true, true, null, targetPeerId);
   }
 
   Future<void> _onRdpAddressBarPressed() async {
