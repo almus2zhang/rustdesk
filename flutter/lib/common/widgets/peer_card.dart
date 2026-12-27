@@ -793,6 +793,84 @@ abstract class BasePeerCard extends StatelessWidget {
             dismissOnClicked: true,
           ),
           MenuEntryButton<String>(
+            childBuilder: (TextStyle? style) =>
+                Text('启用 Rdesk（转为双模式）', style: style),
+            proc: () async {
+              String suggestedId;
+              if (profile.useAviTunnel) {
+                if (profile.useDnsTxt) {
+                  suggestedId = 'avi:txt:${profile.host}';
+                } else if (RdpManager.is302Address(profile.host)) {
+                  suggestedId = 'avi:${profile.host}';
+                } else {
+                  suggestedId = 'avi:${profile.host}:${profile.port}';
+                }
+              } else if (profile.useDnsTxt) {
+                suggestedId = 'txt:${profile.host}';
+              } else if (RdpManager.is302Address(profile.host)) {
+                suggestedId = profile.host;
+              } else {
+                final p = profile.port == 3389 ? 21118 : profile.port;
+                suggestedId = '${profile.host}:$p';
+              }
+              final ctrl = TextEditingController(text: suggestedId);
+              final targetId = await showDialog<String>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('启用 Rdesk（转为双模式）'),
+                  content: SizedBox(
+                    width: 380,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '输入此主机的 Rdesk ID 或地址（保留当前 RDP 账号与设置，转换后同时支持 Rdesk 与鉴权 RDP）：',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: ctrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Rdesk ID / 地址',
+                            hintText: '如 9位ID、IP:端口、txt:域名、302:域名、avi:...',
+                            isDense: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(null),
+                      child: const Text('取消'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        final v = ctrl.text.trim();
+                        if (v.isEmpty) return;
+                        Navigator.of(ctx).pop(v);
+                      },
+                      child: const Text('连接并启用'),
+                    ),
+                  ],
+                ),
+              );
+              if (targetId == null || targetId.isEmpty) return;
+              await RdpManager.instance.savePeerRdpProfile(
+                targetId,
+                profile,
+                customAddress: false,
+              );
+              await RdpManager.instance.deleteProfile(profile.id);
+              if (context.mounted) {
+                connect(context, targetId);
+              }
+            },
+            padding: menuPadding,
+            dismissOnClicked: true,
+          ),
+          MenuEntryButton<String>(
             childBuilder: (TextStyle? style) => Text(
               profile.isFavorite
                   ? translate('Remove from favorites')
