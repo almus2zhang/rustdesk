@@ -21,7 +21,6 @@ use hbb_common::{
     rendezvous_proto::ConnType,
     ResultType,
 };
-#[cfg(windows)]
 use hbb_common::tokio;
 use std::{
     collections::HashMap,
