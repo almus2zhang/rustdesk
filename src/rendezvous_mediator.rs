@@ -905,19 +905,24 @@ pub fn start_service_direct_gateway() {
                         Ok(Ok((mut client, peer))) => {
                             client.set_nodelay(true).ok();
                             tokio::spawn(async move {
-                                let mut peek_buf = [0u8; 6];
-                                let is_rdp = match tokio::time::timeout(
-                                    Duration::from_millis(200),
-                                    client.peek(&mut peek_buf),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(n)) => is_rdp_client_hello(&peek_buf[..n]),
-                                    _ => false,
-                                };
-                                if is_rdp {
-                                    forward_to_local_rdp(client, peer).await;
-                                    return;
+                                // Only allow unauthenticated raw-RDP mux on the direct port when
+                                // explicitly opted in (`allow-direct-rdp-mux = Y`). By default all
+                                // RDP traffic must authenticate through Rdesk PortForward first.
+                                if Config::get_option("allow-direct-rdp-mux") == "Y" {
+                                    let mut peek_buf = [0u8; 6];
+                                    let is_rdp = match tokio::time::timeout(
+                                        Duration::from_millis(200),
+                                        client.peek(&mut peek_buf),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(n)) => is_rdp_client_hello(&peek_buf[..n]),
+                                        _ => false,
+                                    };
+                                    if is_rdp {
+                                        forward_to_local_rdp(client, peer).await;
+                                        return;
+                                    }
                                 }
                                 let backend_addr =
                                     SocketAddr::from(([127, 0, 0, 1], direct_backend_port(cur_port)));
@@ -1055,7 +1060,7 @@ async fn direct_server(server: ServerPtr) {
                 let behind_svc = listening_behind_service;
                 tokio::spawn(async move {
                     #[cfg(windows)]
-                    if !behind_svc {
+                    if !behind_svc && Config::get_option("allow-direct-rdp-mux") == "Y" {
                         let mut peek_buf = [0u8; 6];
                         let is_rdp = match tokio::time::timeout(
                             Duration::from_millis(200),

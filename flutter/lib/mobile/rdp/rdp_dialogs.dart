@@ -45,11 +45,10 @@ Future<void> connectAndroidRdp(
   String? peerId,
 }) async {
   var target = profile;
-  final isIdTunnel = peerId != null &&
-      !RdpManager.instance.hasCustomPeerRdpAddress(peerId) &&
-      RdpManager.isRustDeskIdPeer(peerId);
+  final useRdeskAuthTunnel =
+      peerId != null && !RdpManager.instance.hasCustomPeerRdpAddress(peerId);
 
-  final needsConfig = isIdTunnel
+  final needsConfig = useRdeskAuthTunnel
       ? (target.username.trim().isEmpty || target.password.isEmpty)
       : !target.hasCredentials;
   if (needsConfig) {
@@ -86,16 +85,16 @@ Future<void> connectAndroidRdp(
   );
   if (!context.mounted) return;
 
-  // For RustDesk ID peers (9-digit, 10-digit, or custom ID) without a custom
-  // override address, open a native RustDesk PortForward tunnel to remote 3389.
+  // For ALL Rdesk peers (9/10-digit ID, direct IP:port, txt:, 302:, avi:)
+  // without a custom override address, authenticate via Rdesk (password + 2FA)
+  // and tunnel RDP over the encrypted native PortForward channel.
   RdpIdTunnel? idTunnel;
-  final useIdTunnelNow = peerId != null &&
-      !RdpManager.instance.hasCustomPeerRdpAddress(peerId) &&
-      RdpManager.isRustDeskIdPeer(peerId);
-  if (useIdTunnelNow || (isIdTunnel && target.host.isEmpty)) {
+  final useRdeskTunnelNow =
+      peerId != null && !RdpManager.instance.hasCustomPeerRdpAddress(peerId);
+  if (useRdeskTunnelNow) {
     idTunnel = await RdpIdTunnel.open(
       context,
-      peerId: peerId!,
+      peerId: peerId,
       remoteRdpPort: target.rdpInnerPort,
     );
     if (idTunnel == null || !context.mounted) return;
@@ -201,23 +200,7 @@ Future<RdpDialogResult?> showRdpConfigDialog(
 
   String inheritedDesc() {
     if (!hasPeerContext) return '';
-    if (RdpManager.isRustDeskIdPeer(peerId)) {
-      return '通过 RustDesk ID ($peerId) 加密隧道转发至 3389（兼容老版）';
-    }
-    final ep = RdpManager.deriveEndpointFromPeerId(peerId);
-    if (ep.useAviTunnel) {
-      final addrDesc = ep.useDnsTxt
-          ? 'txt:${ep.host}'
-          : (RdpManager.is302Address(ep.host) ? ep.host : '${ep.host}:${ep.port}');
-      return '自动复用条目 AVI 通道：$addrDesc';
-    }
-    if (ep.useDnsTxt) {
-      return '自动复用条目 STUN TXT 地址：txt:${ep.host}（同端口转 3389）';
-    }
-    if (RdpManager.is302Address(ep.host)) {
-      return '自动复用条目 302 跳转地址：${ep.host}（同端口转 3389）';
-    }
-    return '自动复用条目直连地址：${ep.host}:${ep.port}（同端口转 3389）';
+    return '通过 Rdesk ($peerId) 鉴权加密隧道转发至远端 RDP（支持记住密码与二次验证）';
   }
 
   return showDialog<RdpDialogResult>(

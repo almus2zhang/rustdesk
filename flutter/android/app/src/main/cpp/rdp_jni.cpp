@@ -1525,6 +1525,9 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     if (strlen(passStr) > 0) freerdp_settings_set_string(settings, FreeRDP_Password, passStr);
     if (strlen(domStr) > 0) freerdp_settings_set_string(settings, FreeRDP_Domain, domStr);
 
+    const bool isLocalTunnel =
+        (hostStr != nullptr && (strcmp(hostStr, "127.0.0.1") == 0 || strcmp(hostStr, "localhost") == 0));
+
     env->ReleaseStringUTFChars(jhost, hostStr);
     env->ReleaseStringUTFChars(juser, userStr);
     env->ReleaseStringUTFChars(jpass, passStr);
@@ -1540,7 +1543,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopScaleFactor, static_cast<UINT32>(clampedDpi));
     freerdp_settings_set_uint32(settings, FreeRDP_DeviceScaleFactor, 100);
     freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, static_cast<UINT32>(colorDepth));
-    freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, 10000);
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, isLocalTunnel ? 45000 : 10000);
 
     // graphicsMode: 0=HYBRID, 1=OFFICE_SHARP_RFX, 2=VIDEO_AVC444, 3=LEGACY_GDI
     // bandwidthProfile: 0=AUTO, 1=LOW_DATA, 2=BALANCED, 3=HIGH_QUALITY

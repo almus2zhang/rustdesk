@@ -462,13 +462,22 @@ async fn handle_service_gateway_conn(
     // Match `sid.starts_with("rdp-")` so downlink URL stays pure `/t/rdp-<id>/live.avi`
     // (no query string after `.avi`, preserving ISP AVI QoS bypass), while keeping
     // backward compatibility with `?target=rdp`.
-    if method == "GET" && path.starts_with("/t/") && path.ends_with("/live.avi") {
+    // Only allow unauthenticated raw-RDP AVI tunnel when explicitly opted in.
+    // By default, `avi:` RDP peers authenticate through Rdesk PortForward over `/t/<id>/live.avi`.
+    let allow_raw_rdp_avi =
+        hbb_common::config::Config::get_option("allow-direct-rdp-mux") == "Y";
+    if allow_raw_rdp_avi
+        && method == "GET"
+        && path.starts_with("/t/")
+        && path.ends_with("/live.avi")
+    {
         let sid = path.trim_start_matches("/t/").trim_end_matches("/live.avi");
         if sid.starts_with("rdp-") || parse_query_param(query, "target") == Some("rdp") {
             return handle_tunnel_down_sid(stream, sid, true).await;
         }
     }
-    if method == "POST"
+    if allow_raw_rdp_avi
+        && method == "POST"
         && (path == "/api/t_up" || (path.starts_with("/t/") && path.ends_with("/up.avi")))
     {
         let sid = if path == "/api/t_up" {
