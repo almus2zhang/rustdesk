@@ -1578,10 +1578,9 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, useAvc444V2);
     freerdp_settings_set_bool(settings, FreeRDP_SupportVideoOptimized, graphicsMode == 2);
 
-    // 关闭建连期 NetworkAutoDetect 带宽探测（避免多轮 RTT 探测拖慢首帧），
-    // 保留显式 ConnectionType、压缩与位图缓存优化
+    // 网络自适应、协议压缩与缓存优化（Windows 11 RDPGFX 依赖 NetworkAutoDetect 维持通道）
     freerdp_settings_set_uint32(settings, FreeRDP_ConnectionType, connType);
-    freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, FALSE);
+    freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_CompressionEnabled, TRUE);
     freerdp_settings_set_uint32(settings, FreeRDP_CompressionLevel, PACKET_COMPR_TYPE_RDP8);
     freerdp_settings_set_bool(settings, FreeRDP_GfxSmallCache, TRUE);
