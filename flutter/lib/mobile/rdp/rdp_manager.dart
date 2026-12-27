@@ -379,9 +379,10 @@ class RdpManager {
     if (s.isEmpty) return null;
     if (s.contains('://')) {
       final uri = Uri.tryParse(s);
-      if (uri != null && uri.host.isNotEmpty) {
+      if (uri != null && uri.host.isNotEmpty && uri.host != '0.0.0.0') {
         return (uri.host, uri.hasPort && uri.port > 0 ? uri.port : defaultPort);
       }
+      return null;
     }
     // Strip any path/query suffix (e.g. 1.2.3.4:3389/foo)
     final slashIdx = s.indexOf('/');
@@ -405,19 +406,129 @@ class RdpManager {
     if (colonIdx > 0 && colonIdx + 1 < s.length) {
       final h = s.substring(0, colonIdx).trim();
       final p = int.tryParse(s.substring(colonIdx + 1).trim());
-      if (h.isNotEmpty && p != null && p > 0 && p <= 65535) {
+      if (h.isNotEmpty && h != '0.0.0.0' && p != null && p > 0 && p <= 65535) {
         return (h, p);
       }
     }
-    if (s.contains('.') && !s.contains(' ')) {
+    if (s.contains('.') && !s.contains(' ') && s != '0.0.0.0') {
       return (s, defaultPort);
     }
     return null;
   }
 
+  static Future<(String, int)?> _tryResolve302Uri(
+    Uri uri, {
+    String? hostHeader,
+    required int defaultPort,
+  }) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6)
+      ..badCertificateCallback = (_, __, ___) => true;
+    try {
+      final req = await client.getUrl(uri);
+      req.followRedirects = false;
+      req.headers.set(HttpHeaders.userAgentHeader, 'RustDesk-RDP/1.4');
+      if (hostHeader != null && hostHeader.isNotEmpty) {
+        req.headers.set(HttpHeaders.hostHeader, hostHeader);
+      }
+      final resp = await req.close().timeout(const Duration(seconds: 8));
+
+      // Detect ISP DPI interception (3xx -> 0.0.0.0 or 403 Forbidden)
+      if (resp.statusCode == 403) {
+        return null;
+      }
+      if (resp.statusCode >= 300 && resp.statusCode < 400) {
+        final loc = resp.headers.value(HttpHeaders.locationHeader);
+        if (loc != null && loc.trim().isNotEmpty) {
+          if (loc.contains('0.0.0.0')) {
+            return null;
+          }
+          final parsed = _parseHostPortFromText(loc, defaultPort);
+          if (parsed != null) return parsed;
+        }
+      }
+
+      final body = await resp
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 5));
+      final trimmed = body.trim();
+      if (trimmed.isNotEmpty) {
+        if (trimmed.startsWith('{')) {
+          try {
+            final obj = jsonDecode(trimmed);
+            if (obj is Map) {
+              for (final key in [
+                'address',
+                'addr',
+                'endpoint',
+                'data',
+                'url',
+                'target',
+              ]) {
+                final v = obj[key];
+                if (v is String && v.trim().isNotEmpty) {
+                  final parsed = _parseHostPortFromText(v, defaultPort);
+                  if (parsed != null) return parsed;
+                }
+              }
+              final h = (obj['ip'] ?? obj['host'])?.toString().trim() ?? '';
+              if (h.isNotEmpty && h != '0.0.0.0') {
+                final p = int.tryParse('${obj['port'] ?? ''}') ?? defaultPort;
+                return (h, p > 0 && p <= 65535 ? p : defaultPort);
+              }
+            }
+          } catch (_) {}
+        }
+        for (final line in trimmed.split(RegExp(r'\r?\n'))) {
+          final parsed = _parseHostPortFromText(line, defaultPort);
+          if (parsed != null) return parsed;
+        }
+      }
+    } catch (e) {
+      debugPrint('_tryResolve302Uri($uri, host=$hostHeader) failed: $e');
+    } finally {
+      client.close(force: true);
+    }
+    return null;
+  }
+
+  /// Try direct request first; if blocked by ISP SNI/Host DPI, resolve DNS and
+  /// connect directly to the IP with a `Host:` header (no TLS SNI extension),
+  /// matching RustDesk's `send_302_request` anti-SNI bypass.
+  static Future<(String, int)?> _tryResolve302WithAntiSni(
+    Uri uri, {
+    required int defaultPort,
+  }) async {
+    final direct = await _tryResolve302Uri(uri, defaultPort: defaultPort);
+    if (direct != null) return direct;
+
+    final host = uri.host;
+    if (host.isEmpty || InternetAddress.tryParse(host) != null) {
+      return null;
+    }
+    try {
+      final addrs = await InternetAddress.lookup(host)
+          .timeout(const Duration(seconds: 5));
+      final hostHeader = uri.hasPort ? '$host:${uri.port}' : host;
+      for (final ip in addrs) {
+        final ipUri = uri.replace(host: ip.address);
+        final res = await _tryResolve302Uri(
+          ipUri,
+          hostHeader: hostHeader,
+          defaultPort: defaultPort,
+        );
+        if (res != null) return res;
+      }
+    } catch (e) {
+      debugPrint('_tryResolve302WithAntiSni lookup($host) failed: $e');
+    }
+    return null;
+  }
+
   /// Resolve a `302:` / `301:` / `http://` / `https://` address to `(host, port)`,
-  /// matching RustDesk's `fetch_302_address` behavior (HTTP 3xx `Location` header
-  /// or JSON/plain-text response body).
+  /// matching RustDesk's `fetch_302_address` behavior (HTTP 3xx `Location` header,
+  /// JSON/plain-text body, anti-SNI direct-IP bypass, and https/http scheme fallback).
   static Future<(String, int)?> resolve302HostPort(
     String raw, {
     int defaultPort = 3389,
@@ -441,9 +552,12 @@ class RdpManager {
     if (s.isEmpty) return null;
 
     final candidates = <String>[];
-    if (s.toLowerCase().startsWith('http://') ||
-        s.toLowerCase().startsWith('https://')) {
+    if (s.toLowerCase().startsWith('https://')) {
       candidates.add(s);
+      candidates.add('http://${s.substring(8)}');
+    } else if (s.toLowerCase().startsWith('http://')) {
+      candidates.add(s);
+      candidates.add('https://${s.substring(7)}');
     } else {
       candidates.add('https://$s');
       candidates.add('http://$s');
@@ -452,65 +566,9 @@ class RdpManager {
     for (final urlStr in candidates) {
       final uri = Uri.tryParse(urlStr);
       if (uri == null) continue;
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 6)
-        ..badCertificateCallback = (_, __, ___) => true;
-      try {
-        final req = await client.getUrl(uri);
-        req.followRedirects = false;
-        req.headers.set(HttpHeaders.userAgentHeader, 'RustDesk-RDP/1.4');
-        final resp = await req.close().timeout(const Duration(seconds: 8));
-
-        if (resp.statusCode >= 300 && resp.statusCode < 400) {
-          final loc = resp.headers.value(HttpHeaders.locationHeader);
-          if (loc != null && loc.trim().isNotEmpty) {
-            final parsed = _parseHostPortFromText(loc, defaultPort);
-            if (parsed != null) return parsed;
-          }
-        }
-
-        final body = await resp
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 5));
-        final trimmed = body.trim();
-        if (trimmed.isNotEmpty) {
-          if (trimmed.startsWith('{')) {
-            try {
-              final obj = jsonDecode(trimmed);
-              if (obj is Map) {
-                for (final key in [
-                  'address',
-                  'addr',
-                  'endpoint',
-                  'data',
-                  'url',
-                  'target',
-                ]) {
-                  final v = obj[key];
-                  if (v is String && v.trim().isNotEmpty) {
-                    final parsed = _parseHostPortFromText(v, defaultPort);
-                    if (parsed != null) return parsed;
-                  }
-                }
-                final h = (obj['ip'] ?? obj['host'])?.toString().trim() ?? '';
-                if (h.isNotEmpty) {
-                  final p = int.tryParse('${obj['port'] ?? ''}') ?? defaultPort;
-                  return (h, p > 0 && p <= 65535 ? p : defaultPort);
-                }
-              }
-            } catch (_) {}
-          }
-          for (final line in trimmed.split(RegExp(r'\r?\n'))) {
-            final parsed = _parseHostPortFromText(line, defaultPort);
-            if (parsed != null) return parsed;
-          }
-        }
-      } catch (e) {
-        debugPrint('resolve302HostPort($urlStr) failed: $e');
-      } finally {
-        client.close(force: true);
-      }
+      final res =
+          await _tryResolve302WithAntiSni(uri, defaultPort: defaultPort);
+      if (res != null) return res;
     }
     return null;
   }
