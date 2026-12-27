@@ -1621,6 +1621,7 @@ impl Connection {
         self.port_forward_address = addr.clone();
         match timeout(3000, TcpStream::connect(&addr)).await {
             Ok(Ok(sock)) => {
+                let _ = sock.set_nodelay(true);
                 self.port_forward_socket = Some(Framed::new(sock, BytesCodec::new()));
                 true
             }

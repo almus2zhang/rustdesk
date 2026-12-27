@@ -312,7 +312,10 @@ class RdpPlatformController(
                     }
                 }
             } else {
-                startFreeRdpConnect(rawHost, rawPort)
+                ioExecutor.execute {
+                    if (bridge !== b) return@execute
+                    startFreeRdpConnect(rawHost, rawPort)
+                }
             }
         } catch (e: Throwable) {
             Log.e(TAG, "RDP connect init failed", e)

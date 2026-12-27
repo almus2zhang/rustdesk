@@ -5163,7 +5163,13 @@ async fn send_302_request(
     client: &reqwest::Client,
     url: &str,
 ) -> ResultType<reqwest::Response> {
-    let first_res = client.get(url).send().await;
+    // Cap the initial domain request to 2s so ISP SNI blackholing fails fast
+    // and switches to the anti-SNI direct-IP bypass without stalling 10s.
+    let first_res = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await;
     match first_res {
         Ok(resp) => {
             let status = resp.status();

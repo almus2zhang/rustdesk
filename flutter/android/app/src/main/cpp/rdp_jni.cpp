@@ -1464,44 +1464,47 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     ctx->worker = std::thread([ctx]() { runStubRenderLoop(ctx); });
     return JNI_TRUE;
 #else
-    LOGI("ENV HOME=%s OPENSSL_MODULES=%s OPENSSL_CONF=%s",
-         getenv("HOME") ? getenv("HOME") : "NULL",
-         getenv("OPENSSL_MODULES") ? getenv("OPENSSL_MODULES") : "NULL",
-         getenv("OPENSSL_CONF") ? getenv("OPENSSL_CONF") : "NULL");
-    const char* modulesDir = getenv("OPENSSL_MODULES");
-    ERR_clear_error();
-    if (modulesDir) {
-        OSSL_PROVIDER_set_default_search_path(nullptr, modulesDir);
-        char legacyPath[512] = { 0 };
-        snprintf(legacyPath, sizeof(legacyPath), "%s/legacy.so", modulesDir);
-        void* probe = dlopen(legacyPath, RTLD_NOW | RTLD_LOCAL);
-        if (probe) {
-            LOGI("dlopen(%s) OK", legacyPath);
-            auto init = reinterpret_cast<OSSL_provider_init_fn*>(
-                dlsym(probe, "OSSL_provider_init"));
-            if (init && OSSL_PROVIDER_add_builtin(nullptr, "legacy", init)) {
-                LOGI("registered legacy provider via OSSL_PROVIDER_add_builtin");
+    static std::once_flag s_osslLegacyOnce;
+    std::call_once(s_osslLegacyOnce, []() {
+        LOGI("ENV HOME=%s OPENSSL_MODULES=%s OPENSSL_CONF=%s",
+             getenv("HOME") ? getenv("HOME") : "NULL",
+             getenv("OPENSSL_MODULES") ? getenv("OPENSSL_MODULES") : "NULL",
+             getenv("OPENSSL_CONF") ? getenv("OPENSSL_CONF") : "NULL");
+        const char* modulesDir = getenv("OPENSSL_MODULES");
+        ERR_clear_error();
+        if (modulesDir) {
+            OSSL_PROVIDER_set_default_search_path(nullptr, modulesDir);
+            char legacyPath[512] = { 0 };
+            snprintf(legacyPath, sizeof(legacyPath), "%s/legacy.so", modulesDir);
+            void* probe = dlopen(legacyPath, RTLD_NOW | RTLD_LOCAL);
+            if (probe) {
+                LOGI("dlopen(%s) OK", legacyPath);
+                auto init = reinterpret_cast<OSSL_provider_init_fn*>(
+                    dlsym(probe, "OSSL_provider_init"));
+                if (init && OSSL_PROVIDER_add_builtin(nullptr, "legacy", init)) {
+                    LOGI("registered legacy provider via OSSL_PROVIDER_add_builtin");
+                } else {
+                    LOGE("register legacy builtin failed: %s",
+                         init ? "add_builtin returned false" : dlerror());
+                }
+                // 故意不 dlclose：provider 回调需要模块常驻
             } else {
-                LOGE("register legacy builtin failed: %s",
-                     init ? "add_builtin returned false" : dlerror());
+                LOGE("dlopen(%s) failed: %s", legacyPath, dlerror());
             }
-            // 故意不 dlclose：provider 回调需要模块常驻
-        } else {
-            LOGE("dlopen(%s) failed: %s", legacyPath, dlerror());
         }
-    }
 
-    OSSL_PROVIDER* legacyProvider = OSSL_PROVIDER_load(nullptr, "legacy");
-    if (legacyProvider) {
-        LOGI("OpenSSL legacy provider loaded");
-    } else {
-        unsigned long osslErr = 0;
-        while ((osslErr = ERR_get_error()) != 0) {
-            char osslErrBuf[256] = { 0 };
-            ERR_error_string_n(osslErr, osslErrBuf, sizeof(osslErrBuf) - 1);
-            LOGE("OpenSSL legacy provider load error: %s", osslErrBuf);
+        OSSL_PROVIDER* legacyProvider = OSSL_PROVIDER_load(nullptr, "legacy");
+        if (legacyProvider) {
+            LOGI("OpenSSL legacy provider loaded");
+        } else {
+            unsigned long osslErr = 0;
+            while ((osslErr = ERR_get_error()) != 0) {
+                char osslErrBuf[256] = { 0 };
+                ERR_error_string_n(osslErr, osslErrBuf, sizeof(osslErrBuf) - 1);
+                LOGE("OpenSSL legacy provider load error: %s", osslErrBuf);
+            }
         }
-    }
+    });
 
     notifyState(ctx, 1, "正在初始化会话...");
     ctx->ignoreCert = ignoreCert;
@@ -1575,9 +1578,10 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, useAvc444V2);
     freerdp_settings_set_bool(settings, FreeRDP_SupportVideoOptimized, graphicsMode == 2);
 
-    // 网络自适应、协议压缩与缓存优化：降低静态办公画面刷新频率与重复传输
+    // 关闭建连期 NetworkAutoDetect 带宽探测（避免多轮 RTT 探测拖慢首帧），
+    // 保留显式 ConnectionType、压缩与位图缓存优化
     freerdp_settings_set_uint32(settings, FreeRDP_ConnectionType, connType);
-    freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, FALSE);
     freerdp_settings_set_bool(settings, FreeRDP_CompressionEnabled, TRUE);
     freerdp_settings_set_uint32(settings, FreeRDP_CompressionLevel, PACKET_COMPR_TYPE_RDP8);
     freerdp_settings_set_bool(settings, FreeRDP_GfxSmallCache, TRUE);
