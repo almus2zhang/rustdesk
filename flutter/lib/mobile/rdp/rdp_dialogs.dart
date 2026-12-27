@@ -76,6 +76,9 @@ Future<void> connectAndroidRdp(
     target = res.profile;
   }
 
+  if (peerId == null) {
+    await RdpManager.instance.saveProfile(target);
+  }
   await RdpManager.instance.saveLastConnectMeta(
     mode: peerId != null ? 'dual' : 'rdp',
     targetId: peerId ?? target.syntheticPeerId,
@@ -102,6 +105,32 @@ Future<void> connectAndroidRdp(
       useDnsTxt: false,
       useAviTunnel: false,
     );
+  } else if (!target.useDnsTxt && RdpManager.is302Address(target.host)) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text('正在解析 302 地址: ${target.host} ...'),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+    final resolved = await RdpManager.resolve302HostPort(
+      target.host,
+      defaultPort: target.useAviTunnel
+          ? 21120
+          : (peerId != null ? 21118 : target.port),
+    );
+    if (!context.mounted) return;
+    if (resolved == null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text('302 地址解析失败: ${target.host}'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+    target = target.copyWith(host: resolved.$1, port: resolved.$2);
   }
 
   if (!kIsWeb && Platform.isWindows) {
@@ -177,10 +206,16 @@ Future<RdpDialogResult?> showRdpConfigDialog(
     }
     final ep = RdpManager.deriveEndpointFromPeerId(peerId);
     if (ep.useAviTunnel) {
-      return '自动复用条目 AVI 通道：${ep.useDnsTxt ? 'txt:${ep.host}' : '${ep.host}:${ep.port}'}';
+      final addrDesc = ep.useDnsTxt
+          ? 'txt:${ep.host}'
+          : (RdpManager.is302Address(ep.host) ? ep.host : '${ep.host}:${ep.port}');
+      return '自动复用条目 AVI 通道：$addrDesc';
     }
     if (ep.useDnsTxt) {
       return '自动复用条目 STUN TXT 地址：txt:${ep.host}（同端口转 3389）';
+    }
+    if (RdpManager.is302Address(ep.host)) {
+      return '自动复用条目 302 跳转地址：${ep.host}（同端口转 3389）';
     }
     return '自动复用条目直连地址：${ep.host}:${ep.port}（同端口转 3389）';
   }
@@ -206,8 +241,11 @@ Future<RdpDialogResult?> showRdpConfigDialog(
               port = int.tryParse(portCtrl.text.trim()) ?? 3389;
               finalTxt = useDnsTxt;
               finalAvi = useAviTunnel;
-              // Support pasted host:port when not using DNS TXT
-              if (!finalTxt && host.contains(':') && !host.startsWith('[')) {
+              // Support pasted host:port when not using DNS TXT or 302 URL
+              if (!finalTxt &&
+                  !RdpManager.is302Address(host) &&
+                  host.contains(':') &&
+                  !host.startsWith('[')) {
                 final idx = host.lastIndexOf(':');
                 final maybePort = int.tryParse(host.substring(idx + 1));
                 if (maybePort != null && maybePort > 0 && maybePort <= 65535) {
@@ -290,12 +328,16 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                   if (useCustomAddress) ...[
                     TextField(
                       controller: hostCtrl,
+                      onChanged: (_) => setState(() {}),
                       decoration: InputDecoration(
-                        labelText:
-                            useDnsTxt ? 'DNS TXT 域名' : '主机地址 (IP 或域名)',
+                        labelText: useDnsTxt
+                            ? 'DNS TXT 域名'
+                            : (RdpManager.is302Address(hostCtrl.text)
+                                ? '302 跳转 / 获取地址 URL'
+                                : '主机地址 (IP、域名或 302:域名)'),
                         hintText: useDnsTxt
                             ? '例如: rdp.example.com'
-                            : '例如: 192.168.1.10',
+                            : '例如: 192.168.1.10 或 302:rdp.example.com',
                         isDense: true,
                       ),
                     ),
@@ -315,7 +357,7 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                       value: useAviTunnel,
                       onChanged: (v) => setState(() => useAviTunnel = v),
                     ),
-                    if (!useDnsTxt)
+                    if (!useDnsTxt && !RdpManager.is302Address(hostCtrl.text))
                       TextField(
                         controller: portCtrl,
                         keyboardType: TextInputType.number,

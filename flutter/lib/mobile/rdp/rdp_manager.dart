@@ -64,10 +64,15 @@ class RdpProfile {
 
   String get displayTitle => name.isNotEmpty
       ? name
-      : (useDnsTxt ? '$host (TXT)' : '$host:$port');
+      : (useDnsTxt
+          ? '$host (TXT)'
+          : (RdpManager.is302Address(host) ? host : '$host:$port'));
 
   String get addressDisplay {
     if (useDnsTxt) return 'rdptxt://$host';
+    if (RdpManager.is302Address(host)) {
+      return useAviTunnel ? 'avi:$host' : host;
+    }
     if (useAviTunnel) return 'rdpavi://$host:$port';
     return port == 3389 ? host : '$host:$port';
   }
@@ -84,7 +89,9 @@ class RdpProfile {
         username: username,
         hostname: useDnsTxt
             ? 'DNS TXT: $host'
-            : (port == 3389 ? host : '$host:$port'),
+            : (RdpManager.is302Address(host)
+                ? host
+                : (port == 3389 ? host : '$host:$port')),
         alias: displayTitle,
         platform: kPeerPlatformWindows,
         tags: const [],
@@ -306,10 +313,9 @@ class RdpManager {
   Future<void> saveProfile(RdpProfile profile) async {
     final idx = savedProfiles.indexWhere((p) => p.id == profile.id);
     if (idx >= 0) {
-      savedProfiles[idx] = profile;
-    } else {
-      savedProfiles.insert(0, profile);
+      savedProfiles.removeAt(idx);
     }
+    savedProfiles.insert(0, profile);
     await _persistProfiles();
     peerRdpRevision.value++;
   }
@@ -345,6 +351,8 @@ class RdpManager {
       if (p.addressDisplay.toLowerCase() == q ||
           p.host.toLowerCase() == q ||
           '${p.host}:${p.port}'.toLowerCase() == q ||
+          (p.useDnsTxt && 'txt:${p.host}'.toLowerCase() == q) ||
+          (p.useDnsTxt && 'rdptxt://${p.host}'.toLowerCase() == q) ||
           p.displayTitle.toLowerCase() == q) {
         return p;
       }
@@ -352,17 +360,178 @@ class RdpManager {
     return null;
   }
 
+  /// True when [s] uses an HTTP 302/301 redirect or HTTP(S) endpoint resolver.
+  static bool is302Address(String s) {
+    final lower = s.trim().toLowerCase();
+    return lower.startsWith('302:') ||
+        lower.startsWith('302：') ||
+        lower.startsWith('302/') ||
+        lower.startsWith('301:') ||
+        lower.startsWith('301：') ||
+        lower.startsWith('301/') ||
+        lower.startsWith('rdp302://') ||
+        lower.startsWith('http://') ||
+        lower.startsWith('https://');
+  }
+
+  static (String, int)? _parseHostPortFromText(String raw, int defaultPort) {
+    var s = raw.trim().replaceAll('"', '').replaceAll("'", '').trim();
+    if (s.isEmpty) return null;
+    if (s.contains('://')) {
+      final uri = Uri.tryParse(s);
+      if (uri != null && uri.host.isNotEmpty) {
+        return (uri.host, uri.hasPort && uri.port > 0 ? uri.port : defaultPort);
+      }
+    }
+    // Strip any path/query suffix (e.g. 1.2.3.4:3389/foo)
+    final slashIdx = s.indexOf('/');
+    if (slashIdx > 0) {
+      s = s.substring(0, slashIdx).trim();
+    }
+    if (s.startsWith('[')) {
+      final end = s.indexOf(']');
+      if (end > 1) {
+        final host = s.substring(1, end);
+        int port = defaultPort;
+        if (end + 2 < s.length && s[end + 1] == ':') {
+          final p = int.tryParse(s.substring(end + 2));
+          if (p != null && p > 0 && p <= 65535) port = p;
+        }
+        return (host, port);
+      }
+      return null;
+    }
+    final colonIdx = s.lastIndexOf(':');
+    if (colonIdx > 0 && colonIdx + 1 < s.length) {
+      final h = s.substring(0, colonIdx).trim();
+      final p = int.tryParse(s.substring(colonIdx + 1).trim());
+      if (h.isNotEmpty && p != null && p > 0 && p <= 65535) {
+        return (h, p);
+      }
+    }
+    if (s.contains('.') && !s.contains(' ')) {
+      return (s, defaultPort);
+    }
+    return null;
+  }
+
+  /// Resolve a `302:` / `301:` / `http://` / `https://` address to `(host, port)`,
+  /// matching RustDesk's `fetch_302_address` behavior (HTTP 3xx `Location` header
+  /// or JSON/plain-text response body).
+  static Future<(String, int)?> resolve302HostPort(
+    String raw, {
+    int defaultPort = 3389,
+  }) async {
+    var s = raw.trim();
+    final lower = s.toLowerCase();
+    for (final prefix in [
+      'rdp302://',
+      '302:',
+      '302：',
+      '302/',
+      '301:',
+      '301：',
+      '301/',
+    ]) {
+      if (lower.startsWith(prefix)) {
+        s = s.substring(prefix.length).trim();
+        break;
+      }
+    }
+    if (s.isEmpty) return null;
+
+    final candidates = <String>[];
+    if (s.toLowerCase().startsWith('http://') ||
+        s.toLowerCase().startsWith('https://')) {
+      candidates.add(s);
+    } else {
+      candidates.add('https://$s');
+      candidates.add('http://$s');
+    }
+
+    for (final urlStr in candidates) {
+      final uri = Uri.tryParse(urlStr);
+      if (uri == null) continue;
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 6)
+        ..badCertificateCallback = (_, __, ___) => true;
+      try {
+        final req = await client.getUrl(uri);
+        req.followRedirects = false;
+        req.headers.set(HttpHeaders.userAgentHeader, 'RustDesk-RDP/1.4');
+        final resp = await req.close().timeout(const Duration(seconds: 8));
+
+        if (resp.statusCode >= 300 && resp.statusCode < 400) {
+          final loc = resp.headers.value(HttpHeaders.locationHeader);
+          if (loc != null && loc.trim().isNotEmpty) {
+            final parsed = _parseHostPortFromText(loc, defaultPort);
+            if (parsed != null) return parsed;
+          }
+        }
+
+        final body = await resp
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 5));
+        final trimmed = body.trim();
+        if (trimmed.isNotEmpty) {
+          if (trimmed.startsWith('{')) {
+            try {
+              final obj = jsonDecode(trimmed);
+              if (obj is Map) {
+                for (final key in [
+                  'address',
+                  'addr',
+                  'endpoint',
+                  'data',
+                  'url',
+                  'target',
+                ]) {
+                  final v = obj[key];
+                  if (v is String && v.trim().isNotEmpty) {
+                    final parsed = _parseHostPortFromText(v, defaultPort);
+                    if (parsed != null) return parsed;
+                  }
+                }
+                final h = (obj['ip'] ?? obj['host'])?.toString().trim() ?? '';
+                if (h.isNotEmpty) {
+                  final p = int.tryParse('${obj['port'] ?? ''}') ?? defaultPort;
+                  return (h, p > 0 && p <= 65535 ? p : defaultPort);
+                }
+              }
+            } catch (_) {}
+          }
+          for (final line in trimmed.split(RegExp(r'\r?\n'))) {
+            final parsed = _parseHostPortFromText(line, defaultPort);
+            if (parsed != null) return parsed;
+          }
+        }
+      } catch (e) {
+        debugPrint('resolve302HostPort($urlStr) failed: $e');
+      } finally {
+        client.close(force: true);
+      }
+    }
+    return null;
+  }
+
   /// True when [peerId] is a RustDesk ID (9-digit, 10-digit, or custom ID)
-  /// rather than a direct IP/domain/txt:/avi: address.
+  /// rather than a direct IP/domain/txt:/302:/avi: address.
   static bool isRustDeskIdPeer(String peerId) {
     final s = peerId.trim();
     if (s.isEmpty || isPureRdpPeerId(s)) return false;
     final lower = s.toLowerCase();
     if (lower.startsWith('txt:') ||
+        lower.startsWith('txt：') ||
+        lower.startsWith('dns:') ||
         lower.startsWith('avi:') ||
+        lower.startsWith('302:') ||
+        lower.startsWith('302：') ||
+        lower.startsWith('301:') ||
         lower.startsWith('rdp://') ||
         lower.startsWith('rdptxt://') ||
         lower.startsWith('rdpavi://') ||
+        lower.startsWith('rdp302://') ||
         lower.startsWith('http://') ||
         lower.startsWith('https://')) {
       return false;
@@ -387,13 +556,17 @@ class RdpManager {
       useAvi = true;
       work = work.substring(4).trim();
     }
-    if (work.toLowerCase().startsWith('txt:')) {
+    final lower1 = work.toLowerCase();
+    if (lower1.startsWith('txt:') || lower1.startsWith('txt：')) {
+      useTxt = true;
+      work = work.substring(4).trim();
+    } else if (lower1.startsWith('dns:')) {
       useTxt = true;
       work = work.substring(4).trim();
     }
     String host = work;
     int port = useAvi ? 21120 : 21118;
-    if (!useTxt) {
+    if (!useTxt && !is302Address(work)) {
       if (work.startsWith('[')) {
         final end = work.indexOf(']');
         if (end > 1 && end + 2 < work.length && work[end + 1] == ':') {

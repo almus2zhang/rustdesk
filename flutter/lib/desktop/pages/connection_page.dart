@@ -269,7 +269,8 @@ class _ConnectionPageState extends State<ConnectionPage>
 
     if (lower.startsWith('rdp://') ||
         lower.startsWith('rdptxt://') ||
-        lower.startsWith('rdpavi://')) {
+        lower.startsWith('rdpavi://') ||
+        lower.startsWith('rdp302://')) {
       final matched = _selectedPureRdpProfile ??
           RdpManager.instance.findSavedProfileByInput(raw);
       return (true, false, matched, null);
@@ -294,10 +295,16 @@ class _ConnectionPageState extends State<ConnectionPage>
     if (raw.isEmpty) {
       return (true, true, null, null);
     }
-    // Any non-empty peer ID (9/10-digit ID, IP:port, txt:, avi:, or known peer)
-    // supports both RDK and RDP (same-port mux / ID tunnel).
+    // Existing RustDesk peer or 9/10-digit/custom RustDesk ID -> dual peer / ID tunnel.
     final targetPeerId = cleanId.isNotEmpty ? cleanId : raw;
-    return (true, true, null, targetPeerId);
+    final isKnownRustDeskPeer = _allPeersLoader.peers.any(
+        (p) => p.id.replaceAll(' ', '') == targetPeerId.replaceAll(' ', ''));
+    if (isKnownRustDeskPeer || RdpManager.isRustDeskIdPeer(targetPeerId)) {
+      return (true, true, null, targetPeerId);
+    }
+    // Brand-new direct IP / domain / txt: / 302: / avi: -> save as pure RDP profile
+    // so it is remembered in Recent and editable via three-dots menu.
+    return (true, true, null, null);
   }
 
   Future<void> _onRdpAddressBarPressed() async {
@@ -322,24 +329,43 @@ class _ConnectionPageState extends State<ConnectionPage>
         host: '',
       );
     } else {
-      final lower = raw.toLowerCase();
-      bool useTxt = lower.startsWith('rdptxt://') || lower.startsWith('txt:');
-      bool useAvi = lower.startsWith('rdpavi://') || lower.startsWith('avi:');
-      String stripped = raw
-          .replaceFirst(RegExp(r'^rdptxt://', caseSensitive: false), '')
-          .replaceFirst(RegExp(r'^rdpavi://', caseSensitive: false), '')
-          .replaceFirst(RegExp(r'^rdp://', caseSensitive: false), '')
-          .replaceFirst(RegExp(r'^avi:', caseSensitive: false), '')
-          .replaceFirst(RegExp(r'^txt:', caseSensitive: false), '')
-          .trim();
+      var stripped = raw;
+      bool useAvi = false;
+      bool useTxt = false;
+      final lower0 = stripped.toLowerCase();
+      if (lower0.startsWith('rdpavi://')) {
+        stripped = stripped.substring(9).trim();
+        useAvi = true;
+      } else if (lower0.startsWith('avi:')) {
+        stripped = stripped.substring(4).trim();
+        useAvi = true;
+      } else if (lower0.startsWith('rdp://')) {
+        stripped = stripped.substring(6).trim();
+      }
+      final lower1 = stripped.toLowerCase();
+      if (lower1.startsWith('rdptxt://')) {
+        stripped = stripped.substring(9).trim();
+        useTxt = true;
+      } else if (lower1.startsWith('txt:') || lower1.startsWith('txt：')) {
+        stripped = stripped.substring(4).trim();
+        useTxt = true;
+      } else if (lower1.startsWith('dns:')) {
+        stripped = stripped.substring(4).trim();
+        useTxt = true;
+      } else if (lower1.startsWith('rdp302://')) {
+        stripped = '302:${stripped.substring(9).trim()}';
+      }
       String host = stripped;
       int port = useAvi ? 21120 : 3389;
-      final colonIdx = stripped.lastIndexOf(':');
-      if (colonIdx > 0 && !stripped.endsWith(']')) {
-        final p = int.tryParse(stripped.substring(colonIdx + 1));
-        if (p != null && p > 0 && p <= 65535) {
-          host = stripped.substring(0, colonIdx);
-          port = p;
+      final is302 = RdpManager.is302Address(stripped);
+      if (!useTxt && !is302) {
+        final colonIdx = stripped.lastIndexOf(':');
+        if (colonIdx > 0 && !stripped.endsWith(']')) {
+          final p = int.tryParse(stripped.substring(colonIdx + 1));
+          if (p != null && p > 0 && p <= 65535) {
+            host = stripped.substring(0, colonIdx);
+            port = p;
+          }
         }
       }
       initial = RdpProfile(

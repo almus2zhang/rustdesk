@@ -118,7 +118,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
     // 1. Explicit RDP scheme prefix
     if (lower.startsWith('rdp://') ||
         lower.startsWith('rdptxt://') ||
-        lower.startsWith('rdpavi://')) {
+        lower.startsWith('rdpavi://') ||
+        lower.startsWith('rdp302://')) {
       final matched = _selectedPureRdpProfile ??
           RdpManager.instance.findSavedProfileByInput(raw);
       return (true, false, matched, null);
@@ -147,10 +148,16 @@ class _ConnectionPageState extends State<ConnectionPage> {
     if (raw.isEmpty) {
       return (true, true, null, null);
     }
-    // 6. Any non-empty peer ID (9/10-digit ID, IP:port, txt:, avi:, or known peer)
-    //    supports both RDK and RDP (same-port mux / ID tunnel).
+    // 6. Existing RustDesk peer or 9/10-digit/custom RustDesk ID -> dual peer / ID tunnel.
     final targetPeerId = cleanId.isNotEmpty ? cleanId : raw;
-    return (true, true, null, targetPeerId);
+    final isKnownRustDeskPeer = _allPeersLoader.peers.any(
+        (p) => p.id.replaceAll(' ', '') == targetPeerId.replaceAll(' ', ''));
+    if (isKnownRustDeskPeer || RdpManager.isRustDeskIdPeer(targetPeerId)) {
+      return (true, true, null, targetPeerId);
+    }
+    // 7. Brand-new direct IP / domain / txt: / 302: / avi: -> save as pure RDP profile
+    //    so it is remembered in Recent and editable via three-dots menu.
+    return (true, true, null, null);
   }
 
   @override
@@ -270,16 +277,33 @@ class _ConnectionPageState extends State<ConnectionPage> {
     var useDnsTxt = forceDnsTxt ?? false;
     var useAvi = forceAvi ?? false;
     var port = 3389;
-    if (input.toLowerCase().startsWith('rdpavi://')) {
-      input = input.substring(9);
+    final lower0 = input.toLowerCase();
+    if (lower0.startsWith('rdpavi://')) {
+      input = input.substring(9).trim();
       useAvi = true;
-    } else if (input.toLowerCase().startsWith('rdptxt://')) {
-      input = input.substring(9);
-      useDnsTxt = true;
-    } else if (input.toLowerCase().startsWith('rdp://')) {
-      input = input.substring(6);
+      port = 21120;
+    } else if (lower0.startsWith('avi:')) {
+      input = input.substring(4).trim();
+      useAvi = true;
+      port = 21120;
+    } else if (lower0.startsWith('rdp://')) {
+      input = input.substring(6).trim();
     }
-    if (!useDnsTxt && input.contains(':') && !input.startsWith('[')) {
+    final lower1 = input.toLowerCase();
+    if (lower1.startsWith('rdptxt://')) {
+      input = input.substring(9).trim();
+      useDnsTxt = true;
+    } else if (lower1.startsWith('txt:') || lower1.startsWith('txt：')) {
+      input = input.substring(4).trim();
+      useDnsTxt = true;
+    } else if (lower1.startsWith('dns:')) {
+      input = input.substring(4).trim();
+      useDnsTxt = true;
+    } else if (lower1.startsWith('rdp302://')) {
+      input = '302:${input.substring(9).trim()}';
+    }
+    final is302 = RdpManager.is302Address(input);
+    if (!useDnsTxt && !is302 && input.contains(':') && !input.startsWith('[')) {
       final idx = input.lastIndexOf(':');
       final maybePort = int.tryParse(input.substring(idx + 1));
       if (maybePort != null && maybePort > 0 && maybePort <= 65535) {
@@ -291,7 +315,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
     final existing = RdpManager.instance.savedProfiles.firstWhereOrNull(
       (p) =>
           p.host.toLowerCase() == input.toLowerCase() &&
-          (useDnsTxt ? p.useDnsTxt : p.port == port),
+          (useDnsTxt || is302 ? p.useDnsTxt == useDnsTxt : p.port == port),
     );
     if (existing != null && input.isNotEmpty) {
       await connectAndroidRdp(context, existing);
