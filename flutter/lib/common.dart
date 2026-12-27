@@ -4262,16 +4262,26 @@ Widget workaroundWindowBorder(BuildContext context, Widget child) {
 
 void updateTextAndPreserveSelection(
     TextEditingController controller, String text) {
-  // Only care about select all for now.
-  final isSelected = controller.selection.isValid &&
-      controller.selection.end > controller.selection.start;
+  if (controller.text == text) return;
+  final prevSelection = controller.selection;
+  final isRangeSelected =
+      prevSelection.isValid && prevSelection.end > prevSelection.start;
 
-  // Set text will make the selection invalid.
-  controller.text = text;
-
-  if (isSelected) {
-    controller.selection = TextSelection(
-        baseOffset: 0, extentOffset: controller.value.text.length);
+  if (isRangeSelected) {
+    controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection(baseOffset: 0, extentOffset: text.length),
+    );
+  } else if (prevSelection.isValid) {
+    final fromRight = (controller.text.length - prevSelection.extentOffset)
+        .clamp(0, text.length);
+    final newOffset = (text.length - fromRight).clamp(0, text.length);
+    controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: newOffset),
+    );
+  } else {
+    controller.text = text;
   }
 }
 
