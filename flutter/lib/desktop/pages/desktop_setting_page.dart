@@ -2328,6 +2328,22 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                     }
                   },
                 ),
+              if (!isWeb && isWindows) divider,
+              if (!isWeb && isWindows)
+                listTile(
+                  icon: Icons.security_outlined,
+                  title: '允许直连端口无鉴权复用 RDP',
+                  showTooltip: true,
+                  tooltipMessage: '默认关闭；开启后外部 mstsc 可不经 Rdesk 鉴权直连本机 RDP',
+                  trailing: Switch(
+                    value: bind.mainGetOptionSync(key: 'allow-direct-rdp-mux') == 'Y',
+                    onChanged: (v) async {
+                      await bind.mainSetOption(
+                          key: 'allow-direct-rdp-mux', value: v ? 'Y' : '');
+                      setState(() {});
+                    },
+                  ),
+                ),
               if (!isWeb) divider,
               if (!isWeb)
                 Builder(
