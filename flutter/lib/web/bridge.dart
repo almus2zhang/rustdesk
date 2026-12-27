@@ -1143,6 +1143,10 @@ class RustdeskImpl {
     return Future(() => mainGetLocalOption(key: 'last_remote_id'));
   }
 
+  Future<String> mainResolve302Address({required String url, dynamic hint}) {
+    return Future.value('');
+  }
+
   Future<void> mainGetSoftwareUpdateUrl({dynamic hint}) {
     throw UnimplementedError("mainGetSoftwareUpdateUrl");
   }

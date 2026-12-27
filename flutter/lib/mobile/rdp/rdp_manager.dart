@@ -533,6 +533,22 @@ class RdpManager {
     String raw, {
     int defaultPort = 3389,
   }) async {
+    // 1. Prefer RustDesk's native Rust `fetch_302_address` via FFI (exact same
+    //    reqwest + anti-SNI direct-IP bypass + multi-hop 302 logic used by Rdesk).
+    try {
+      var rustInput = raw.trim();
+      if (rustInput.toLowerCase().startsWith('rdp302://')) {
+        rustInput = '302:${rustInput.substring(9).trim()}';
+      }
+      final rustAddr = (await bind.mainResolve302Address(url: rustInput)).trim();
+      if (rustAddr.isNotEmpty) {
+        final parsed = _parseHostPortFromText(rustAddr, defaultPort);
+        if (parsed != null) return parsed;
+      }
+    } catch (e) {
+      debugPrint('mainResolve302Address($raw) error: $e');
+    }
+
     var s = raw.trim();
     final lower = s.toLowerCase();
     for (final prefix in [

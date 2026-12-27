@@ -1852,6 +1852,21 @@ pub fn main_set_web_password(password: String) -> bool {
     true
 }
 
+pub fn main_resolve_302_address(url: String) -> String {
+    resolve_302_address_async(url)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn resolve_302_address_async(url: String) -> String {
+    match crate::client::fetch_302_address(&url).await {
+        Ok(addr) => addr,
+        Err(e) => {
+            log::warn!("main_resolve_302_address({}) failed: {}", url, e);
+            String::new()
+        }
+    }
+}
+
 pub fn main_get_fingerprint() -> String {
     get_fingerprint()
 }
