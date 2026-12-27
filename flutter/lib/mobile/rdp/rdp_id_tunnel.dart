@@ -47,7 +47,7 @@ class RdpIdTunnel {
     // before registering the local port-forward listener.
     // Note: RustDesk's PortForward mode connects & authenticates lazily when
     // the local TCP listener (127.0.0.1:localPort) accepts FreeRDP / mstsc.
-    await Future.delayed(const Duration(milliseconds: 80));
+    await Future.delayed(const Duration(milliseconds: 300));
 
     try {
       await bind.sessionAddPortForward(
@@ -57,7 +57,7 @@ class RdpIdTunnel {
         remotePort: remoteRdpPort,
       );
       // Give the local TCP listener a brief moment to bind.
-      await Future.delayed(const Duration(milliseconds: 80));
+      await Future.delayed(const Duration(milliseconds: 250));
       return RdpIdTunnel._(peerId, localPort, ffi);
     } catch (e) {
       try {
