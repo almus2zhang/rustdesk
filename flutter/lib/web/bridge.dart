@@ -1147,6 +1147,10 @@ class RustdeskImpl {
     return Future.value('');
   }
 
+  Future<String> mainTestTcpRace({required String peer, dynamic hint}) {
+    return Future.value('{"error":"Web 不支持 TCP 竞速测试"}');
+  }
+
   Future<void> mainGetSoftwareUpdateUrl({dynamic hint}) {
     throw UnimplementedError("mainGetSoftwareUpdateUrl");
   }

@@ -2730,8 +2730,73 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               switchWidget(
                   Icons.speed_outlined,
                   'TCP 并发竞速选路',
-                  '主控端发起 TCP 连接时并发 8 路握手并锁定最快路径（超过 15ms 自动重赛一轮），缓解运营商 ECMP 选路导致的偶发高延迟',
+                  '主控端发起 TCP 连接时并发 8 路握手并锁定最快路径（超过目标延迟自动重赛一轮），缓解运营商 ECMP 选路导致的偶发高延迟',
                   'tcp-fast-race'),
+              if (mainGetBoolOptionSync('tcp-fast-race'))
+                listTile(
+                  icon: Icons.timer_outlined,
+                  title: 'TCP 竞速目标延迟 (ms)',
+                  showTooltip: true,
+                  tooltipMessage: '首轮超过此延迟自动重赛一轮；填 0 表示仅跑一轮不重赛（默认 40ms）',
+                  trailing: Text(
+                    () {
+                      final raw = bind
+                          .mainGetOptionSync(key: 'tcp-fast-race-target-ms')
+                          .trim();
+                      final v = int.tryParse(raw) ?? 40;
+                      return v == 0 ? '0 ms (不重赛)' : '$v ms';
+                    }(),
+                    style: TextStyle(fontSize: _kContentFontSize),
+                  ),
+                  onTap: () async {
+                    final raw = bind
+                        .mainGetOptionSync(key: 'tcp-fast-race-target-ms')
+                        .trim();
+                    final ctrl =
+                        TextEditingController(text: raw.isEmpty ? '40' : raw);
+                    final res = await showDialog<String>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('TCP 竞速目标延迟 (ms)'),
+                        content: SizedBox(
+                          width: 360,
+                          child: TextField(
+                            controller: ctrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              hintText: '默认 40（0 = 仅一轮不重赛，建议 20–80）',
+                            ),
+                          ),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: Text(translate('Cancel')),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                Navigator.pop(ctx, ctrl.text.trim()),
+                            child: Text(translate('OK')),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (res != null) {
+                      if (res.isEmpty) {
+                        await bind.mainSetOption(
+                            key: 'tcp-fast-race-target-ms', value: '');
+                        setState(() {});
+                      } else {
+                        final ms = int.tryParse(res);
+                        if (ms != null && ms >= 0 && ms <= 5000) {
+                          await bind.mainSetOption(
+                              key: 'tcp-fast-race-target-ms', value: '$ms');
+                          setState(() {});
+                        }
+                      }
+                    }
+                  },
+                ),
               if (!isWeb)
                 futureBuilder(
                   future: bind.mainIsUsingPublicServer(),

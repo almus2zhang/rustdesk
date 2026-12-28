@@ -1866,6 +1866,15 @@ async fn resolve_302_address_async(url: String) -> String {
     }
 }
 
+pub fn main_test_tcp_race(peer: String) -> String {
+    test_tcp_race_async(peer)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn test_tcp_race_async(peer: String) -> String {
+    crate::client::Client::test_tcp_race_8ways(&peer).await
+}
+
 pub fn main_get_fingerprint() -> String {
     get_fingerprint()
 }

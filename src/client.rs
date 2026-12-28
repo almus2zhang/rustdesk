@@ -233,13 +233,18 @@ impl Client {
             return connect_tcp_local(target, None, ms_timeout).await;
         }
         const RACE_WAYS: usize = 8;
-        const REMATCH_THRESHOLD_MS: u64 = 15;
+        let rematch_threshold_ms: u64 = Config::get_option("tcp-fast-race-target-ms")
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(40);
         for addr in hbb_common::tokio::net::lookup_host(target).await? {
             if let Some((mut best_stream, mut best_rtt)) =
                 Self::race_tcp_connect_once(addr, ms_timeout, RACE_WAYS).await
             {
                 best_stream.set_nodelay(true).ok();
-                if best_rtt > std::time::Duration::from_millis(REMATCH_THRESHOLD_MS) {
+                if rematch_threshold_ms > 0
+                    && best_rtt > std::time::Duration::from_millis(rematch_threshold_ms)
+                {
                     if let Some((stream2, rtt2)) =
                         Self::race_tcp_connect_once(addr, ms_timeout.min(1500), RACE_WAYS).await
                     {
@@ -264,6 +269,125 @@ impl Client {
             }
         }
         bail!("Failed to connect to {target}")
+    }
+
+    /// Run an 8-way concurrent TCP handshake probe against [peer] (supporting
+    /// `avi:`, `302:`, `txt:`, `ip:port`, `domain:port`) and return JSON with
+    /// each path's individual RTT in milliseconds.
+    pub async fn test_tcp_race_8ways(peer: &str) -> String {
+        let trimmed = peer.trim();
+        let is_avi = is_avi_address(trimmed);
+        let inner = if is_avi {
+            strip_avi_prefix(trimmed)
+        } else {
+            trimmed
+        };
+        let default_port = if is_avi { 21120 } else { RELAY_PORT + 1 };
+
+        let resolved = if is_302_address(inner) {
+            match fetch_302_address(inner).await {
+                Ok(v) => v,
+                Err(e) => {
+                    return serde_json::json!({ "error": format!("302 解析失败: {}", e) })
+                        .to_string();
+                }
+            }
+        } else if is_txt_address(inner) || is_possible_domain_name(inner) {
+            match fetch_txt_address(inner).await {
+                Ok(v) => v,
+                Err(e) => {
+                    return serde_json::json!({ "error": format!("DNS TXT 解析失败: {}", e) })
+                        .to_string();
+                }
+            }
+        } else {
+            inner.to_owned()
+        };
+
+        let target = check_port(&resolved, default_port);
+        let addrs: Vec<std::net::SocketAddr> = match hbb_common::tokio::net::lookup_host(&target).await {
+            Ok(iter) => iter.collect(),
+            Err(e) => {
+                return serde_json::json!({
+                    "target": target,
+                    "error": format!("DNS 解析失败: {}", e),
+                })
+                .to_string();
+            }
+        };
+        let Some(&remote_addr) = addrs.iter().find(|a| a.is_ipv4()).or_else(|| addrs.first()) else {
+            return serde_json::json!({
+                "target": target,
+                "error": "未解析到有效 IP 地址",
+            })
+            .to_string();
+        };
+
+        let mut futs = Vec::with_capacity(8);
+        for way in 1..=8usize {
+            futs.push(async move {
+                let start = std::time::Instant::now();
+                let local = Config::get_any_listen_addr(remote_addr.is_ipv4());
+                let sock_res = match remote_addr {
+                    std::net::SocketAddr::V4(..) => hbb_common::tokio::net::TcpSocket::new_v4(),
+                    std::net::SocketAddr::V6(..) => hbb_common::tokio::net::TcpSocket::new_v6(),
+                };
+                let socket = match sock_res {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return serde_json::json!({
+                            "way": way,
+                            "ok": false,
+                            "rtt_ms": 0,
+                            "err": e.to_string(),
+                        });
+                    }
+                };
+                socket.set_reuseaddr(true).ok();
+                #[cfg(all(unix, not(target_os = "illumos")))]
+                socket.set_reuseport(true).ok();
+                if let Err(e) = socket.bind(local) {
+                    return serde_json::json!({
+                        "way": way,
+                        "ok": false,
+                        "rtt_ms": 0,
+                        "err": e.to_string(),
+                    });
+                }
+                match hbb_common::timeout(3000, socket.connect(remote_addr)).await {
+                    Ok(Ok(stream)) => {
+                        let rtt_ms = start.elapsed().as_millis() as u64;
+                        let local_port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
+                        drop(stream);
+                        serde_json::json!({
+                            "way": way,
+                            "ok": true,
+                            "rtt_ms": rtt_ms,
+                            "local_port": local_port,
+                        })
+                    }
+                    Ok(Err(e)) => serde_json::json!({
+                        "way": way,
+                        "ok": false,
+                        "rtt_ms": start.elapsed().as_millis() as u64,
+                        "err": e.to_string(),
+                    }),
+                    Err(_) => serde_json::json!({
+                        "way": way,
+                        "ok": false,
+                        "rtt_ms": 3000,
+                        "err": "超时 (>3000ms)",
+                    }),
+                }
+            });
+        }
+        let results = hbb_common::futures::future::join_all(futs).await;
+        serde_json::json!({
+            "target": target,
+            "ip": remote_addr.to_string(),
+            "results": results,
+        })
+        .to_string()
     }
 
     /// Start a new connection.

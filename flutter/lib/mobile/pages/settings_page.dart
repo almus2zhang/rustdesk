@@ -855,6 +855,65 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 });
               },
             ),
+            if (_tcpFastRace)
+              SettingsTile.navigation(
+                title: const Text('TCP 竞速目标延迟 (ms)'),
+                value: Text(
+                  () {
+                    final raw = bind
+                        .mainGetOptionSync(key: 'tcp-fast-race-target-ms')
+                        .trim();
+                    final v = int.tryParse(raw) ?? 40;
+                    return v == 0 ? '0 ms（不重赛）' : '$v ms';
+                  }(),
+                ),
+                description: const Text('首轮超过此延迟则重赛一轮，填 0 表示仅跑一轮不重赛（默认 40ms）'),
+                onPressed: (_) async {
+                  final raw = bind
+                      .mainGetOptionSync(key: 'tcp-fast-race-target-ms')
+                      .trim();
+                  final ctrl =
+                      TextEditingController(text: raw.isEmpty ? '40' : raw);
+                  final res = await showDialog<String>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('TCP 竞速目标延迟 (ms)'),
+                      content: TextField(
+                        controller: ctrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          hintText: '默认 40（0 = 仅一轮不重赛，建议 20–80）',
+                        ),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: Text(translate('Cancel')),
+                        ),
+                        TextButton(
+                          onPressed: () =>
+                              Navigator.pop(ctx, ctrl.text.trim()),
+                          child: Text(translate('OK')),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (res != null) {
+                    if (res.isEmpty) {
+                      await bind.mainSetOption(
+                          key: 'tcp-fast-race-target-ms', value: '');
+                      setState(() {});
+                    } else {
+                      final ms = int.tryParse(res);
+                      if (ms != null && ms >= 0 && ms <= 5000) {
+                        await bind.mainSetOption(
+                            key: 'tcp-fast-race-target-ms', value: '$ms');
+                        setState(() {});
+                      }
+                    }
+                  }
+                },
+              ),
           if (!_isUsingPublicServer)
             SettingsTile.switchTile(
               title: Text(translate('Allow insecure TLS fallback')),

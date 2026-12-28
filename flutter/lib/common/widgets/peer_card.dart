@@ -16,6 +16,7 @@ import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
 import '../../mobile/rdp/rdp_dialogs.dart';
 import '../../mobile/rdp/rdp_manager.dart';
+import 'dart:convert';
 import 'dart:math' as math;
 
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
@@ -871,6 +872,20 @@ abstract class BasePeerCard extends StatelessWidget {
             dismissOnClicked: true,
           ),
           MenuEntryButton<String>(
+            childBuilder: (TextStyle? style) =>
+                Text('TCP 竞速测试 (8 路)', style: style),
+            proc: () async {
+              final target = profile.useDnsTxt
+                  ? 'txt:${profile.host}'
+                  : (RdpManager.is302Address(profile.host)
+                      ? profile.host
+                      : '${profile.host}:${profile.port}');
+              await _showTcpRaceTestDialog(context, target);
+            },
+            padding: menuPadding,
+            dismissOnClicked: true,
+          ),
+          MenuEntryButton<String>(
             childBuilder: (TextStyle? style) => Text(
               profile.isFavorite
                   ? translate('Remove from favorites')
@@ -907,6 +922,19 @@ abstract class BasePeerCard extends StatelessWidget {
       }
     }
     final items = await _buildMenuItems(context);
+    if (!isWeb && !RdpManager.isRustDeskIdPeer(peer.id)) {
+      items.add(MenuEntryButton<String>(
+        childBuilder: (TextStyle? style) => Text(
+          'TCP 竞速测试 (8 路)',
+          style: style,
+        ),
+        proc: () async {
+          await _showTcpRaceTestDialog(context, peer.id);
+        },
+        padding: menuPadding,
+        dismissOnClicked: true,
+      ));
+    }
     if (isRdpSupported && RdpManager.instance.hasPeerRdpConfig(peer.id)) {
       final remembered = RdpManager.instance.getPeerPreferredMode(peer.id);
       if (remembered.isNotEmpty) {
@@ -932,6 +960,201 @@ abstract class BasePeerCard extends StatelessWidget {
                 dividerHeight: CustomPopupMenuTheme.dividerHeight)))
         .expand((i) => i)
         .toList();
+  }
+
+  Future<void> _showTcpRaceTestDialog(
+      BuildContext context, String peerTarget) async {
+    Future<Map<String, dynamic>> runProbe() async {
+      try {
+        final raw = await bind.mainTestTcpRace(peer: peerTarget);
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) return decoded;
+        return {'error': '返回格式异常'};
+      } catch (e) {
+        return {'error': e.toString()};
+      }
+    }
+
+    Future<Map<String, dynamic>> future = runProbe();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final w = (MediaQuery.of(ctx).size.width - 64).clamp(280.0, 420.0);
+          return AlertDialog(
+            title: Text(
+              'TCP 8 路竞速测试',
+              style: const TextStyle(fontSize: 16),
+            ),
+            content: SizedBox(
+              width: w,
+              child: FutureBuilder<Map<String, dynamic>>(
+                future: future,
+                builder: (ctx, snap) {
+                  if (snap.connectionState != ConnectionState.done) {
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(height: 8),
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 14),
+                        Text(
+                          '正在对 $peerTarget 并发测试 8 路 TCP 握手...',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ],
+                    );
+                  }
+                  final data = snap.data ?? {'error': '未知错误'};
+                  final err = data['error']?.toString();
+                  if (err != null && err.isNotEmpty) {
+                    return Text(
+                      err,
+                      style: const TextStyle(color: Colors.redAccent),
+                    );
+                  }
+                  final ip = data['ip']?.toString() ??
+                      data['target']?.toString() ??
+                      peerTarget;
+                  final results = (data['results'] as List<dynamic>? ?? [])
+                      .whereType<Map>()
+                      .toList();
+                  final okRtts = results
+                      .where((r) => r['ok'] == true)
+                      .map((r) => (r['rtt_ms'] as num?)?.toInt() ?? 0)
+                      .toList()
+                    ..sort();
+                  final best = okRtts.isNotEmpty ? okRtts.first : null;
+                  final worst = okRtts.isNotEmpty ? okRtts.last : null;
+                  final avg = okRtts.isNotEmpty
+                      ? (okRtts.reduce((a, b) => a + b) / okRtts.length).round()
+                      : null;
+
+                  return SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.blue.withOpacity(0.08),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('目标: $ip',
+                                  style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600)),
+                              const SizedBox(height: 4),
+                              Text(
+                                best != null
+                                    ? '成功 ${okRtts.length}/8 · 最快 ${best}ms · 平均 ${avg}ms · 最慢 ${worst}ms'
+                                    : '8 路全部失败',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: best != null
+                                      ? Colors.teal.shade700
+                                      : Colors.redAccent,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        ...results.map((r) {
+                          final way = r['way'] ?? '';
+                          final ok = r['ok'] == true;
+                          final rtt = (r['rtt_ms'] as num?)?.toInt() ?? 0;
+                          final localPort = r['local_port'] ?? 0;
+                          final rErr = r['err']?.toString() ?? '失败';
+                          final isBest = ok && best != null && rtt == best;
+                          final Color badgeColor = !ok
+                              ? Colors.redAccent
+                              : (rtt <= 40
+                                  ? Colors.green.shade700
+                                  : (rtt <= 100
+                                      ? Colors.orange.shade700
+                                      : Colors.red.shade600));
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 3),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 60,
+                                  child: Text(
+                                    '路径 #$way',
+                                    style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                                if (ok && localPort != 0)
+                                  Text(
+                                    ':$localPort',
+                                    style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: Colors.grey.shade600),
+                                  ),
+                                const Spacer(),
+                                if (isBest)
+                                  Container(
+                                    margin: const EdgeInsets.only(right: 6),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: Colors.teal.withOpacity(0.15),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      '最快',
+                                      style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: Colors.teal.shade700,
+                                          fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                Text(
+                                  ok ? '$rtt ms' : rErr,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: badgeColor,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  setDialogState(() {
+                    future = runProbe();
+                  });
+                },
+                child: const Text('再测一次'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('关闭'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   @protected
