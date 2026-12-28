@@ -104,10 +104,10 @@ class WindowsRdpLauncher {
       final proc = await Process.start('mstsc.exe', [rdpFile.path]);
       if (connectHost == '127.0.0.1' ||
           connectHost.toLowerCase() == 'localhost') {
-        // mstsc writes MRU0 shortly after launch; clean it proactively so it
-        // won't linger even if the user opens another mstsc before closing this one.
+        // mstsc writes MRU0 shortly after launch; clean only this session's
+        // temporary loopback target so user-created 127.0.0.1 entries stay intact.
         Future.delayed(const Duration(seconds: 3), () async {
-          await _cleanupMstscLoopbackHistory();
+          await _cleanupMstscEntry(connectHost, connectPort);
         });
       }
       // Clean up temporary file, credential, and AVI proxy when mstsc exits.
@@ -127,7 +127,7 @@ class WindowsRdpLauncher {
         }
         if (connectHost == '127.0.0.1' ||
             connectHost.toLowerCase() == 'localhost') {
-          await _cleanupMstscLoopbackHistory();
+          await _cleanupMstscEntry(connectHost, connectPort);
         }
         if (onExit != null) {
           try {
@@ -139,7 +139,7 @@ class WindowsRdpLauncher {
       await aviProxy?.stop();
       if (connectHost == '127.0.0.1' ||
           connectHost.toLowerCase() == 'localhost') {
-        await _cleanupMstscLoopbackHistory();
+        await _cleanupMstscEntry(connectHost, connectPort);
       }
       if (onExit != null) {
         try {
@@ -152,15 +152,16 @@ class WindowsRdpLauncher {
     }
   }
 
-  /// Removes temporary `127.0.0.1:*` / `localhost:*` loopback tunnel entries
-  /// from Windows `mstsc.exe` MRU dropdown and Servers cache while preserving
-  /// all other user-saved RDP history entries (and keeping MRU0..N contiguous).
-  static Future<void> _cleanupMstscLoopbackHistory() async {
+  /// Removes only the specific temporary `$connectHost:$connectPort` entry
+  /// created by this launch from Windows `mstsc.exe` MRU dropdown and Servers
+  /// cache, preserving all other entries (including other user-added 127.0.0.1
+  /// entries) and keeping MRU0..N contiguous.
+  static Future<void> _cleanupMstscEntry(
+      String connectHost, int connectPort) async {
     if (!Platform.isWindows) return;
     const defaultKey = r'HKCU\Software\Microsoft\Terminal Server Client\Default';
     const serversKey = r'HKCU\Software\Microsoft\Terminal Server Client\Servers';
-    final loopbackRe =
-        RegExp(r'^(127\.0\.0\.1|localhost)(:\d+)?$', caseSensitive: false);
+    final targetAddr = '$connectHost:$connectPort'.toLowerCase();
 
     try {
       final q = await Process.run('reg', ['query', defaultKey], runInShell: false);
@@ -180,7 +181,7 @@ class WindowsRdpLauncher {
         final kept = <String>[];
         bool changed = false;
         for (final e in entries) {
-          if (loopbackRe.hasMatch(e.$3)) {
+          if (e.$3.toLowerCase() == targetAddr) {
             changed = true;
           } else {
             kept.add(e.$3);
@@ -206,23 +207,11 @@ class WindowsRdpLauncher {
     } catch (_) {}
 
     try {
-      final sq = await Process.run('reg', ['query', serversKey], runInShell: false);
-      if (sq.exitCode == 0) {
-        for (final line in sq.stdout.toString().split(RegExp(r'\r?\n'))) {
-          final trimmed = line.trim();
-          if (trimmed.isEmpty) continue;
-          final idx = trimmed.lastIndexOf(r'\');
-          if (idx <= 0 || idx + 1 >= trimmed.length) continue;
-          final serverName = trimmed.substring(idx + 1).trim();
-          if (loopbackRe.hasMatch(serverName)) {
-            await Process.run(
-              'reg',
-              ['delete', '$serversKey\\$serverName', '/f'],
-              runInShell: false,
-            );
-          }
-        }
-      }
+      await Process.run(
+        'reg',
+        ['delete', '$serversKey\\$connectHost:$connectPort', '/f'],
+        runInShell: false,
+      );
     } catch (_) {}
   }
 
