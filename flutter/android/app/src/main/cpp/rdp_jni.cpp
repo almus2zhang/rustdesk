@@ -66,6 +66,7 @@ struct RdpContextHolder {
     std::atomic<int> stubCursorY{540};
     std::atomic<bool> codecFallbackRequested{false};
     std::atomic<bool> desiredOutputSuppressed{false};
+    std::atomic<bool> firstFrameShown{false};
     std::atomic<bool> running{false};
     std::thread worker;
 #if !defined(USE_FREERDP_STUB)
@@ -330,6 +331,9 @@ static void renderBufferToWindow(RdpContextHolder* ctx, const uint8_t* src, int 
     }
     ANativeWindow_unlockAndPost(ctx->window);
     g_rdp_frame_count.fetch_add(1, std::memory_order_relaxed);
+    if (!ctx->firstFrameShown.exchange(true, std::memory_order_acq_rel)) {
+        notifyState(ctx, 2, "已连接");
+    }
 }
 
 #if !defined(USE_FREERDP_STUB)
@@ -1205,7 +1209,7 @@ static DWORD onVerifyChangedCertificateEx(freerdp* instance, const char* host, U
 static BOOL onPreConnect(freerdp* instance) {
     auto* custom = reinterpret_cast<CustomRdpContext*>(instance->context);
     if (custom && custom->holder) {
-        notifyState(custom->holder, 1, "正在加载协议通道...");
+        notifyState(custom->holder, 1, "[30%] 正在加载协议通道...");
     }
     rdpContext* context = instance->context;
     rdpSettings* settings = context->settings;
@@ -1237,7 +1241,7 @@ static BOOL onPreConnect(freerdp* instance) {
         return FALSE;
     }
     if (custom && custom->holder) {
-        notifyState(custom->holder, 1, "正在建立安全连接...");
+        notifyState(custom->holder, 1, "[45%] 正在建立安全连接（TLS / NLA 鉴权）...");
     }
     return TRUE;
 }
@@ -1320,7 +1324,7 @@ static BOOL onPointerSetPosition(rdpContext* context, UINT32 x, UINT32 y) {
 static BOOL onPostConnect(freerdp* instance) {
     auto* custom = reinterpret_cast<CustomRdpContext*>(instance->context);
     if (custom && custom->holder) {
-        notifyState(custom->holder, 1, "正在同步桌面配置...");
+        notifyState(custom->holder, 1, "[75%] 已通过鉴权，正在同步桌面配置...");
     }
     rdpContext* context = instance->context;
     // GDI 已在 freerdp_context_new() 之后初始化（见 nativeConnect），
@@ -1506,7 +1510,8 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
         }
     });
 
-    notifyState(ctx, 1, "正在初始化会话...");
+    ctx->firstFrameShown.store(false, std::memory_order_release);
+    notifyState(ctx, 1, "[15%] 正在初始化 RDP 会话...");
     ctx->ignoreCert = ignoreCert;
     if (!ensureContext(ctx)) {
         notifyState(ctx, 3, "FreeRDP context 创建失败");
@@ -1546,6 +1551,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopScaleFactor, static_cast<UINT32>(clampedDpi));
     freerdp_settings_set_uint32(settings, FreeRDP_DeviceScaleFactor, 100);
     freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, static_cast<UINT32>(colorDepth));
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, isLocalTunnel ? 45000 : 15000);
     freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, isLocalTunnel ? 45000 : 10000);
 
     // graphicsMode: 0=HYBRID, 1=OFFICE_SHARP_RFX, 2=VIDEO_AVC444, 3=LEGACY_GDI
@@ -1631,7 +1637,12 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
             releaseContext(ctx);
             return;
         }
-        notifyState(ctx, 2, "已连接");
+        // 保持加载提示直到首帧真正渲染上屏，避免登录后干等白屏
+        if (!ctx->firstFrameShown.load(std::memory_order_acquire)) {
+            notifyState(ctx, 1, "[90%] 已登录，正在等待 Windows 首帧画面...");
+        } else {
+            notifyState(ctx, 2, "已连接");
+        }
         if (ctx->instance->context->gdi && ctx->instance->context->gdi->primary_buffer) {
             rdpGdi* gdi = ctx->instance->context->gdi;
             renderBufferToWindow(ctx, gdi->primary_buffer, gdi->width, gdi->height, gdi->stride);

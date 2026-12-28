@@ -147,14 +147,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         final msg = rdp.statusMessage.value.isNotEmpty
             ? rdp.statusMessage.value
             : 'RDP 连接失败';
-        if (profile.useAviTunnel &&
+        final isTunnelConn = profile.useAviTunnel ||
+            profile.host == '127.0.0.1' ||
+            profile.host == 'localhost';
+        if (isTunnelConn &&
             _rdpAviRetryCount < 2 &&
             (msg.contains('0x0002000D') || msg.contains('TRANSPORT_FAILED'))) {
           _rdpAviRetryCount++;
           rdp.connectionState.value = RdpManager.stateConnecting;
           rdp.statusMessage.value =
-              'Windows 会话切换中，正在自动重连 AVI 通道 ($_rdpAviRetryCount/2)...';
-          Future.delayed(const Duration(milliseconds: 1500), () {
+              '[40%] 连接通道波动，正在自动重连 ($_rdpAviRetryCount/2)...';
+          Future.delayed(const Duration(milliseconds: 1200), () {
             if (mounted) {
               _startRdpSession();
             }
@@ -3030,56 +3033,89 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               final isErr = st == RdpManager.stateError;
               final msg = rdp.statusMessage.value.isNotEmpty
                   ? rdp.statusMessage.value
-                  : (isErr ? 'RDP 连接失败' : '正在连接 RDP...');
+                  : (isErr ? 'RDP 连接失败' : '[10%] 正在连接 RDP...');
+              final pctMatch = RegExp(r'^\[(\d+)%\]\s*').firstMatch(msg);
+              final double? progress = pctMatch != null
+                  ? (int.tryParse(pctMatch.group(1)!) ?? 10).clamp(5, 98) / 100.0
+                  : null;
+              final cleanMsg =
+                  pctMatch != null ? msg.substring(pctMatch.end) : msg;
               return Container(
                 color: Colors.black87,
                 alignment: Alignment.center,
                 padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (isErr)
-                      const Icon(Icons.error_outline,
-                          color: Colors.redAccent, size: 44)
-                    else
-                      const CircularProgressIndicator(),
-                    const SizedBox(height: 16),
-                    Text(
-                      msg,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (isErr)
-                          ElevatedButton(
-                            onPressed: () {
-                              _rdpAviRetryCount = 0;
-                              _startRdpSession();
-                            },
-                            child: const Text('重试'),
-                          ),
-                        if (isErr) const SizedBox(width: 12),
-                        OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: const BorderSide(color: Colors.white54),
-                          ),
-                          onPressed: () {
-                            if (Navigator.canPop(context)) {
-                              Navigator.pop(context);
-                            }
-                          },
-                          child: Text(isErr ? '返回' : '取消'),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 320),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isErr)
+                        const Icon(Icons.error_outline,
+                            color: Colors.redAccent, size: 44)
+                      else
+                        const CircularProgressIndicator(),
+                      const SizedBox(height: 16),
+                      Text(
+                        cleanMsg,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
                         ),
+                      ),
+                      if (!isErr) ...[
+                        const SizedBox(height: 12),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 5,
+                            backgroundColor: Colors.white24,
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                                Colors.lightBlueAccent),
+                          ),
+                        ),
+                        if (pctMatch != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            '${pctMatch.group(1)}%',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
                       ],
-                    ),
-                  ],
+                      const SizedBox(height: 20),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (isErr)
+                            ElevatedButton(
+                              onPressed: () {
+                                _rdpAviRetryCount = 0;
+                                _startRdpSession();
+                              },
+                              child: const Text('重试'),
+                            ),
+                          if (isErr) const SizedBox(width: 12),
+                          OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: Colors.white12,
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Colors.white54),
+                            ),
+                            onPressed: () {
+                              if (Navigator.canPop(context)) {
+                                Navigator.pop(context);
+                              }
+                            },
+                            child: Text(isErr ? '返回' : '取消'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               );
             }),
