@@ -121,6 +121,12 @@ async fn connect_and_login(
     };
     let ((mut stream, direct, _pk, _kcp, _stream_type), (feedback, rendezvous_server)) =
         Client::start(id, key, token, conn_type, interface.clone()).await?;
+    interface.msgbox(
+        "connecting-progress",
+        "",
+        "[55%] Rdesk 隧道已建立，正在鉴权...",
+        "",
+    );
     interface.update_direct(Some(direct));
     let mut buffer = Vec::new();
     let mut received = false;
@@ -189,6 +195,12 @@ async fn connect_and_login(
         }
     }
     stream.set_raw();
+    interface.msgbox(
+        "connecting-progress",
+        "",
+        "[65%] Rdesk 鉴权通过，正在进行 RDP TLS / NLA 握手...",
+        "",
+    );
     if !buffer.is_empty() {
         allow_err!(stream.send_bytes(buffer.into()).await);
     }

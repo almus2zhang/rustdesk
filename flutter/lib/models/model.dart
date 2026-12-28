@@ -1428,10 +1428,27 @@ class FfiModel with ChangeNotifier {
     }
 
     if (type == 'connecting-progress') {
-      if (parent.target?.connType != ConnType.portForward) {
-        final msg = text?.toString() ?? '';
+      final rawMsg = text?.toString() ?? '';
+      if (parent.target?.connType == ConnType.portForward) {
+        if (RdpManager.instance.connectionState.value ==
+                RdpManager.stateConnecting &&
+            rawMsg.isNotEmpty) {
+          String formatted = rawMsg;
+          if (!rawMsg.startsWith('[')) {
+            if (rawMsg.contains('解析')) {
+              formatted = '[35%] $rawMsg';
+            } else if (rawMsg.contains('竞速') || rawMsg.contains('AVI')) {
+              formatted = '[45%] $rawMsg';
+            } else {
+              formatted = '[50%] $rawMsg';
+            }
+          }
+          RdpManager.instance.statusMessage.value = formatted;
+        }
+      } else {
+        final clean = rawMsg.replaceFirst(RegExp(r'^\[\d+%\]\s*'), '');
         dialogManager.showLoading(
-            msg.isNotEmpty ? msg : translate('Connecting...'),
+            clean.isNotEmpty ? clean : translate('Connecting...'),
             onCancel: closeConnection);
       }
     } else if (type == 're-input-password') {
