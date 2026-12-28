@@ -102,6 +102,14 @@ class WindowsRdpLauncher {
       await rdpFile.writeAsString(buf.toString(), encoding: utf8);
 
       final proc = await Process.start('mstsc.exe', [rdpFile.path]);
+      if (connectHost == '127.0.0.1' ||
+          connectHost.toLowerCase() == 'localhost') {
+        // mstsc writes MRU0 shortly after launch; clean it proactively so it
+        // won't linger even if the user opens another mstsc before closing this one.
+        Future.delayed(const Duration(seconds: 3), () async {
+          await _cleanupMstscLoopbackHistory();
+        });
+      }
       // Clean up temporary file, credential, and AVI proxy when mstsc exits.
       proc.exitCode.then((_) async {
         await aviProxy?.stop();
@@ -117,6 +125,10 @@ class WindowsRdpLauncher {
             );
           } catch (_) {}
         }
+        if (connectHost == '127.0.0.1' ||
+            connectHost.toLowerCase() == 'localhost') {
+          await _cleanupMstscLoopbackHistory();
+        }
         if (onExit != null) {
           try {
             await onExit();
@@ -125,6 +137,10 @@ class WindowsRdpLauncher {
       });
     } catch (e) {
       await aviProxy?.stop();
+      if (connectHost == '127.0.0.1' ||
+          connectHost.toLowerCase() == 'localhost') {
+        await _cleanupMstscLoopbackHistory();
+      }
       if (onExit != null) {
         try {
           await onExit();
@@ -134,6 +150,80 @@ class WindowsRdpLauncher {
         _showMsg(context, '启动 RDP 失败: $e', isError: true);
       }
     }
+  }
+
+  /// Removes temporary `127.0.0.1:*` / `localhost:*` loopback tunnel entries
+  /// from Windows `mstsc.exe` MRU dropdown and Servers cache while preserving
+  /// all other user-saved RDP history entries (and keeping MRU0..N contiguous).
+  static Future<void> _cleanupMstscLoopbackHistory() async {
+    if (!Platform.isWindows) return;
+    const defaultKey = r'HKCU\Software\Microsoft\Terminal Server Client\Default';
+    const serversKey = r'HKCU\Software\Microsoft\Terminal Server Client\Servers';
+    final loopbackRe =
+        RegExp(r'^(127\.0\.0\.1|localhost)(:\d+)?$', caseSensitive: false);
+
+    try {
+      final q = await Process.run('reg', ['query', defaultKey], runInShell: false);
+      if (q.exitCode == 0) {
+        final mruRe = RegExp(r'^\s*(MRU(\d+))\s+REG_SZ\s+(.*)$');
+        final entries = <(int, String, String)>[];
+        for (final line in q.stdout.toString().split(RegExp(r'\r?\n'))) {
+          final m = mruRe.firstMatch(line);
+          if (m != null) {
+            final idx = int.tryParse(m.group(2)!) ?? 0;
+            final name = m.group(1)!;
+            final val = m.group(3)!.trim();
+            entries.add((idx, name, val));
+          }
+        }
+        entries.sort((a, b) => a.$1.compareTo(b.$1));
+        final kept = <String>[];
+        bool changed = false;
+        for (final e in entries) {
+          if (loopbackRe.hasMatch(e.$3)) {
+            changed = true;
+          } else {
+            kept.add(e.$3);
+          }
+        }
+        if (changed) {
+          for (final e in entries) {
+            await Process.run(
+              'reg',
+              ['delete', defaultKey, '/v', e.$2, '/f'],
+              runInShell: false,
+            );
+          }
+          for (int i = 0; i < kept.length; i++) {
+            await Process.run(
+              'reg',
+              ['add', defaultKey, '/v', 'MRU$i', '/t', 'REG_SZ', '/d', kept[i], '/f'],
+              runInShell: false,
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final sq = await Process.run('reg', ['query', serversKey], runInShell: false);
+      if (sq.exitCode == 0) {
+        for (final line in sq.stdout.toString().split(RegExp(r'\r?\n'))) {
+          final trimmed = line.trim();
+          if (trimmed.isEmpty) continue;
+          final idx = trimmed.lastIndexOf(r'\');
+          if (idx <= 0 || idx + 1 >= trimmed.length) continue;
+          final serverName = trimmed.substring(idx + 1).trim();
+          if (loopbackRe.hasMatch(serverName)) {
+            await Process.run(
+              'reg',
+              ['delete', '$serversKey\\$serverName', '/f'],
+              runInShell: false,
+            );
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   static void _showMsg(BuildContext context, String msg,
