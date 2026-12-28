@@ -1190,6 +1190,9 @@ static DWORD onVerifyCertificateEx(freerdp* instance, const char* host, UINT16 p
         : nullptr;
     const bool ignoreCert = (custom && custom->holder) ? custom->holder->ignoreCert : false;
     LOGI("VerifyCertificateEx for %s:%u (ignoreCert=%d)", host ? host : "", port, ignoreCert ? 1 : 0);
+    if (custom && custom->holder) {
+        notifyState(custom->holder, 1, "[68%] TLS 握手完成，正在进行 NLA 身份验证...");
+    }
     return ignoreCert ? 2 : 0;
 }
 
@@ -1203,6 +1206,9 @@ static DWORD onVerifyChangedCertificateEx(freerdp* instance, const char* host, U
         : nullptr;
     const bool ignoreCert = (custom && custom->holder) ? custom->holder->ignoreCert : false;
     LOGI("VerifyChangedCertificateEx for %s:%u (ignoreCert=%d)", host ? host : "", port, ignoreCert ? 1 : 0);
+    if (custom && custom->holder) {
+        notifyState(custom->holder, 1, "[68%] TLS 握手完成，正在进行 NLA 身份验证...");
+    }
     return ignoreCert ? 2 : 0;
 }
 
@@ -1611,6 +1617,9 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, clipboardSync);
     freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, nlaEnabled);
     freerdp_settings_set_bool(settings, FreeRDP_IgnoreCertificate, ignoreCert);
+    // 跳过 Kerberos KDC/SPN 查找（非域环境 / 127.0.0.1 隧道下会导致 5 秒超时再回退 NTLM）
+    freerdp_settings_set_string(settings, FreeRDP_AuthenticationPackageList, "!kerberos");
+    freerdp_settings_set_string(settings, FreeRDP_ClientHostname, "Android");
 
     // 在连接前、所有 settings 就绪后初始化 GDI，使 RDPGFX 动态通道连上时
     // onChannelConnected 可立即调用 gdi_graphics_pipeline_init 接管 AVC/H.264

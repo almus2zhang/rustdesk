@@ -1595,15 +1595,15 @@ impl Connection {
     fn normalize_port_forward_target(pf: &mut PortForward) -> (String, bool) {
         let mut is_rdp = false;
         if pf.host == "RDP" && pf.port == 0 {
-            pf.host = "localhost".to_owned();
+            pf.host = "127.0.0.1".to_owned();
             pf.port = 3389;
             is_rdp = true;
         }
-        if pf.host.is_empty() {
-            pf.host = "localhost".to_owned();
+        if pf.host.is_empty() || pf.host.eq_ignore_ascii_case("localhost") {
+            pf.host = "127.0.0.1".to_owned();
         }
         #[cfg(windows)]
-        if (pf.host == "localhost" || pf.host == "127.0.0.1") && pf.port == 3389 {
+        if pf.host == "127.0.0.1" && pf.port == 3389 {
             pf.port = crate::rendezvous_mediator::get_local_rdp_port() as i32;
         }
         (format!("{}:{}", pf.host, pf.port), is_rdp)
