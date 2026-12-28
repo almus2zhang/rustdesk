@@ -342,13 +342,21 @@ impl Client {
         {
             let inner = strip_avi_prefix(peer);
             let raw_target = if is_302_address(inner) {
+                interface.msgbox("connecting-progress", "", "正在解析 302 跳转地址...", "");
                 fetch_302_address(inner).await?
             } else if is_txt_address(inner) || is_possible_domain_name(inner) {
+                interface.msgbox("connecting-progress", "", "正在解析 DNS TXT 地址...", "");
                 fetch_txt_address(inner).await?
             } else {
                 inner.to_owned()
             };
             let target = check_port(&raw_target, 21120);
+            interface.msgbox(
+                "connecting-progress",
+                "",
+                &format!("正在建立 AVI 加速通道 ({})...", target),
+                "",
+            );
             interface.get_lch().write().unwrap().resolved_addr = Some(target.clone());
             return Ok((
                 (
@@ -363,8 +371,15 @@ impl Client {
             ));
         }
         if is_302_address(peer) {
+            interface.msgbox("connecting-progress", "", "正在解析 302 跳转地址...", "");
             let real_peer = fetch_302_address(peer).await?;
             let target = check_port(&real_peer, RELAY_PORT + 1);
+            interface.msgbox(
+                "connecting-progress",
+                "",
+                &format!("正在 TCP 竞速直连 ({})...", target),
+                "",
+            );
             interface.get_lch().write().unwrap().resolved_addr = Some(target.clone());
             return Ok((
                 (
@@ -379,8 +394,15 @@ impl Client {
             ));
         }
         if is_txt_address(peer) {
+            interface.msgbox("connecting-progress", "", "正在解析 DNS TXT 地址...", "");
             let real_peer = fetch_txt_address(peer).await?;
             let target = check_port(&real_peer, RELAY_PORT + 1);
+            interface.msgbox(
+                "connecting-progress",
+                "",
+                &format!("正在 TCP 竞速直连 ({})...", target),
+                "",
+            );
             interface.get_lch().write().unwrap().resolved_addr = Some(target.clone());
             return Ok((
                 (
@@ -397,6 +419,12 @@ impl Client {
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
             let target = check_port(peer, RELAY_PORT + 1);
+            interface.msgbox(
+                "connecting-progress",
+                "",
+                &format!("正在 TCP 竞速直连 ({})...", target),
+                "",
+            );
             return Ok((
                 (
                     Self::connect_tcp_with_race(&target, CONNECT_TIMEOUT).await?,
@@ -411,6 +439,12 @@ impl Client {
         }
         // Allow connect to {domain}:{port}
         if hbb_common::is_domain_port_str(peer) {
+            interface.msgbox(
+                "connecting-progress",
+                "",
+                &format!("正在 TCP 竞速直连 ({})...", peer),
+                "",
+            );
             return Ok((
                 (
                     Self::connect_tcp_with_race(peer, CONNECT_TIMEOUT).await?,

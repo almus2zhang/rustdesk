@@ -1427,7 +1427,14 @@ class FfiModel with ChangeNotifier {
       parent.target?.inputModel.setRelativeMouseMode(false);
     }
 
-    if (type == 're-input-password') {
+    if (type == 'connecting-progress') {
+      if (parent.target?.connType != ConnType.portForward) {
+        final msg = text?.toString() ?? '';
+        dialogManager.showLoading(
+            msg.isNotEmpty ? msg : translate('Connecting...'),
+            onCancel: closeConnection);
+      }
+    } else if (type == 're-input-password') {
       wrongPasswordDialog(sessionId, dialogManager, type, title, text);
     } else if (type == 'input-2fa') {
       enter2FaDialog(sessionId, dialogManager);

@@ -45,8 +45,10 @@ Future<void> connectAndroidRdp(
   String? peerId,
 }) async {
   var target = profile;
-  final useRdeskAuthTunnel =
-      peerId != null && !RdpManager.instance.hasCustomPeerRdpAddress(peerId);
+  final isAviPeer =
+      peerId != null && peerId.trim().toLowerCase().startsWith('avi:');
+  final useRdeskAuthTunnel = peerId != null &&
+      (isAviPeer || !RdpManager.instance.hasCustomPeerRdpAddress(peerId));
 
   final needsConfig = useRdeskAuthTunnel
       ? (target.username.trim().isEmpty || target.password.isEmpty)
@@ -56,8 +58,9 @@ Future<void> connectAndroidRdp(
       context,
       initial: target,
       peerId: peerId,
-      initialCustomAddress:
-          peerId != null && RdpManager.instance.hasCustomPeerRdpAddress(peerId),
+      initialCustomAddress: !isAviPeer &&
+          peerId != null &&
+          RdpManager.instance.hasCustomPeerRdpAddress(peerId),
       showNameField: peerId == null,
       title: peerId != null ? 'RDP 设置 ($peerId)' : 'RDP 设置',
     );
@@ -66,7 +69,7 @@ Future<void> connectAndroidRdp(
       await RdpManager.instance.savePeerRdpProfile(
         peerId,
         res.profile,
-        customAddress: res.useCustomAddress,
+        customAddress: isAviPeer ? false : res.useCustomAddress,
       );
     } else {
       await RdpManager.instance.saveProfile(res.profile);
@@ -89,8 +92,8 @@ Future<void> connectAndroidRdp(
   // without a custom override address, authenticate via Rdesk (password + 2FA)
   // and tunnel RDP over the encrypted native PortForward channel.
   RdpIdTunnel? idTunnel;
-  final useRdeskTunnelNow =
-      peerId != null && !RdpManager.instance.hasCustomPeerRdpAddress(peerId);
+  final useRdeskTunnelNow = peerId != null &&
+      (isAviPeer || !RdpManager.instance.hasCustomPeerRdpAddress(peerId));
   if (useRdeskTunnelNow) {
     idTunnel = await RdpIdTunnel.open(
       context,
@@ -185,9 +188,12 @@ Future<RdpDialogResult?> showRdpConfigDialog(
   final customHCtrl = TextEditingController(text: '${initial.customHeight}');
 
   final hasPeerContext = peerId != null && peerId.trim().isNotEmpty;
-  bool useCustomAddress = !hasPeerContext || initialCustomAddress;
+  final isAviPeer =
+      hasPeerContext && peerId.trim().toLowerCase().startsWith('avi:');
+  bool useCustomAddress =
+      !isAviPeer && (!hasPeerContext || initialCustomAddress);
   bool useDnsTxt = initial.useDnsTxt;
-  bool useAviTunnel = initial.useAviTunnel;
+  bool useAviTunnel = false;
   String resMode = initial.resolutionMode;
   int dpiScale = initial.dpiScale;
   int graphicsMode = initial.graphicsMode;
@@ -285,10 +291,21 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         dense: true,
-                        title: const Text('自定义独立 RDP 地址'),
-                        subtitle: const Text('兼容老版无复用网关或独立 3389 端口'),
-                        value: useCustomAddress,
-                        onChanged: (v) => setState(() => useCustomAddress = v),
+                        title: Text(
+                          '自定义独立 RDP 地址',
+                          style: isAviPeer
+                              ? const TextStyle(color: Colors.grey)
+                              : null,
+                        ),
+                        subtitle: Text(
+                          isAviPeer
+                              ? 'AVI 通道必须经 Rdesk 鉴权加密隧道，不支持独立裸连'
+                              : '兼容老版无复用网关或独立 3389 端口',
+                        ),
+                        value: isAviPeer ? false : useCustomAddress,
+                        onChanged: isAviPeer
+                            ? null
+                            : (v) => setState(() => useCustomAddress = v),
                       ),
                     if (hasPeerContext && !useCustomAddress)
                       Container(
@@ -332,22 +349,13 @@ Future<RdpDialogResult?> showRdpConfigDialog(
                       value: useDnsTxt,
                       onChanged: (v) => setState(() => useDnsTxt = v),
                     ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: const Text('启用伪装 AVI 加速通道'),
-                      subtitle: const Text('经被控端 AVI 端口伪装流转发至本机 3389'),
-                      value: useAviTunnel,
-                      onChanged: (v) => setState(() => useAviTunnel = v),
-                    ),
                     if (!useDnsTxt && !RdpManager.is302Address(hostCtrl.text))
                       TextField(
                         controller: portCtrl,
                         keyboardType: TextInputType.number,
-                        decoration: InputDecoration(
-                          labelText: useAviTunnel ? 'AVI 通道端口' : '端口',
-                          hintText:
-                              useAviTunnel ? '被控端 web-avi-port' : '3389',
+                        decoration: const InputDecoration(
+                          labelText: '端口',
+                          hintText: '3389',
                           isDense: true,
                         ),
                       ),
