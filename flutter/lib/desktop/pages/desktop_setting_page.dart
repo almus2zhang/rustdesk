@@ -2737,13 +2737,13 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                   icon: Icons.timer_outlined,
                   title: 'TCP 竞速目标延迟 (ms)',
                   showTooltip: true,
-                  tooltipMessage: '首轮超过此延迟自动重赛一轮；填 0 表示仅跑一轮不重赛（默认 40ms）',
+                  tooltipMessage: '首轮超过此延迟自动重赛一轮；填 0 表示仅跑一轮不重赛（默认 0）',
                   trailing: Text(
                     () {
                       final raw = bind
                           .mainGetOptionSync(key: 'tcp-fast-race-target-ms')
                           .trim();
-                      final v = int.tryParse(raw) ?? 40;
+                      final v = int.tryParse(raw) ?? 0;
                       return v == 0 ? '0 ms (不重赛)' : '$v ms';
                     }(),
                     style: TextStyle(fontSize: _kContentFontSize),
@@ -2753,7 +2753,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                         .mainGetOptionSync(key: 'tcp-fast-race-target-ms')
                         .trim();
                     final ctrl =
-                        TextEditingController(text: raw.isEmpty ? '40' : raw);
+                        TextEditingController(text: raw.isEmpty ? '0' : raw);
                     final res = await showDialog<String>(
                       context: context,
                       builder: (ctx) => AlertDialog(
@@ -2764,7 +2764,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                             controller: ctrl,
                             keyboardType: TextInputType.number,
                             decoration: const InputDecoration(
-                              hintText: '默认 40（0 = 仅一轮不重赛，建议 20–80）',
+                              hintText: '默认 0（仅一轮不重赛；如需复赛可填 20–80）',
                             ),
                           ),
                         ),

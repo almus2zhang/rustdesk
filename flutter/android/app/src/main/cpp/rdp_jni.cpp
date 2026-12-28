@@ -5,6 +5,7 @@
 #include <android/native_window_jni.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -67,6 +68,7 @@ struct RdpContextHolder {
     std::atomic<bool> codecFallbackRequested{false};
     std::atomic<bool> desiredOutputSuppressed{false};
     std::atomic<bool> firstFrameShown{false};
+    std::chrono::steady_clock::time_point connectStart{};
     std::atomic<bool> running{false};
     std::thread worker;
 #if !defined(USE_FREERDP_STUB)
@@ -1181,6 +1183,13 @@ static BOOL onDesktopResize(rdpContext* context) {
     return TRUE;
 }
 
+static double elapsedSec(const RdpContextHolder* ctx) {
+    if (!ctx || ctx->connectStart.time_since_epoch().count() == 0) return 0.0;
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - ctx->connectStart).count();
+    return ms / 1000.0;
+}
+
 static DWORD onVerifyCertificateEx(freerdp* instance, const char* host, UINT16 port,
                                      const char* /*common_name*/, const char* /*subject*/,
                                      const char* /*issuer*/, const char* /*fingerprint*/,
@@ -1189,9 +1198,14 @@ static DWORD onVerifyCertificateEx(freerdp* instance, const char* host, UINT16 p
         ? reinterpret_cast<CustomRdpContext*>(instance->context)
         : nullptr;
     const bool ignoreCert = (custom && custom->holder) ? custom->holder->ignoreCert : false;
-    LOGI("VerifyCertificateEx for %s:%u (ignoreCert=%d)", host ? host : "", port, ignoreCert ? 1 : 0);
+    LOGI("VerifyCertificateEx for %s:%u (ignoreCert=%d, elapsed=%.2fs)",
+         host ? host : "", port, ignoreCert ? 1 : 0,
+         custom ? elapsedSec(custom->holder) : 0.0);
     if (custom && custom->holder) {
-        notifyState(custom->holder, 1, "[68%] TLS 握手完成，正在进行 NLA 身份验证...");
+        char buf[128];
+        snprintf(buf, sizeof(buf), "[68%%] TLS 握手完成 (%.1fs)，正在进行 NLA 身份验证...",
+                 elapsedSec(custom->holder));
+        notifyState(custom->holder, 1, buf);
     }
     return ignoreCert ? 2 : 0;
 }
@@ -1205,9 +1219,14 @@ static DWORD onVerifyChangedCertificateEx(freerdp* instance, const char* host, U
         ? reinterpret_cast<CustomRdpContext*>(instance->context)
         : nullptr;
     const bool ignoreCert = (custom && custom->holder) ? custom->holder->ignoreCert : false;
-    LOGI("VerifyChangedCertificateEx for %s:%u (ignoreCert=%d)", host ? host : "", port, ignoreCert ? 1 : 0);
+    LOGI("VerifyChangedCertificateEx for %s:%u (ignoreCert=%d, elapsed=%.2fs)",
+         host ? host : "", port, ignoreCert ? 1 : 0,
+         custom ? elapsedSec(custom->holder) : 0.0);
     if (custom && custom->holder) {
-        notifyState(custom->holder, 1, "[68%] TLS 握手完成，正在进行 NLA 身份验证...");
+        char buf[128];
+        snprintf(buf, sizeof(buf), "[68%%] TLS 握手完成 (%.1fs)，正在进行 NLA 身份验证...",
+                 elapsedSec(custom->holder));
+        notifyState(custom->holder, 1, buf);
     }
     return ignoreCert ? 2 : 0;
 }
@@ -1330,7 +1349,10 @@ static BOOL onPointerSetPosition(rdpContext* context, UINT32 x, UINT32 y) {
 static BOOL onPostConnect(freerdp* instance) {
     auto* custom = reinterpret_cast<CustomRdpContext*>(instance->context);
     if (custom && custom->holder) {
-        notifyState(custom->holder, 1, "[75%] 已通过鉴权，正在同步桌面配置...");
+        char buf[128];
+        snprintf(buf, sizeof(buf), "[75%%] NLA 认证通过 (%.1fs)，正在同步桌面配置...",
+                 elapsedSec(custom->holder));
+        notifyState(custom->holder, 1, buf);
     }
     rdpContext* context = instance->context;
     // GDI 已在 freerdp_context_new() 之后初始化（见 nativeConnect），
@@ -1616,9 +1638,11 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_bool(settings, FreeRDP_DisableMenuAnims, !menuAnimations);
     freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, clipboardSync);
     freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, nlaEnabled);
-    freerdp_settings_set_bool(settings, FreeRDP_IgnoreCertificate, ignoreCert);
-    // 跳过 Kerberos KDC/SPN 查找（非域环境 / 127.0.0.1 隧道下会导致 5 秒超时再回退 NTLM）
-    freerdp_settings_set_string(settings, FreeRDP_AuthenticationPackageList, "!kerberos");
+    // 设为 FALSE 以触发 onVerifyCertificateEx 回调上报 [68%] TLS 完成进度；
+    // 当 ctx->ignoreCert == true 时回调仍直接返回 2（静默信任，无需弹窗）。
+    freerdp_settings_set_bool(settings, FreeRDP_IgnoreCertificate, FALSE);
+    // 仅使用 NTLM，跳过 Kerberos / PKU2U 查找，避免非域环境下超时
+    freerdp_settings_set_string(settings, FreeRDP_AuthenticationPackageList, "ntlm");
     freerdp_settings_set_string(settings, FreeRDP_ClientHostname, "Android");
 
     // 在连接前、所有 settings 就绪后初始化 GDI，使 RDPGFX 动态通道连上时
@@ -1634,6 +1658,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     }
     LOGI("GDI initialized before connect (%dx%d, depth=%d)", width, height, colorDepth);
 
+    ctx->connectStart = std::chrono::steady_clock::now();
     ctx->worker = std::thread([ctx]() {
         if (!freerdp_connect(ctx->instance)) {
             UINT32 err = freerdp_get_last_error(ctx->instance->context);
@@ -1646,15 +1671,14 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
             releaseContext(ctx);
             return;
         }
-        // 保持加载提示直到首帧真正渲染上屏，避免登录后干等白屏
+        // 保持加载提示直到首帧真正通过 onEndPaint 渲染上屏，不再提前刷出空白 primary_buffer（消除白屏卡顿）
         if (!ctx->firstFrameShown.load(std::memory_order_acquire)) {
-            notifyState(ctx, 1, "[90%] 已登录，正在等待 Windows 首帧画面...");
+            char buf[128];
+            snprintf(buf, sizeof(buf), "[90%%] 已登录 (%.1fs)，正在等待 Windows 首帧画面...",
+                     elapsedSec(ctx));
+            notifyState(ctx, 1, buf);
         } else {
             notifyState(ctx, 2, "已连接");
-        }
-        if (ctx->instance->context->gdi && ctx->instance->context->gdi->primary_buffer) {
-            rdpGdi* gdi = ctx->instance->context->gdi;
-            renderBufferToWindow(ctx, gdi->primary_buffer, gdi->width, gdi->height, gdi->stride);
         }
         bool lastSuppressed = false;
         while (ctx->running.load() && !freerdp_shall_disconnect_context(ctx->instance->context)) {

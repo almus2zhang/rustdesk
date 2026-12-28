@@ -863,17 +863,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     final raw = bind
                         .mainGetOptionSync(key: 'tcp-fast-race-target-ms')
                         .trim();
-                    final v = int.tryParse(raw) ?? 40;
+                    final v = int.tryParse(raw) ?? 0;
                     return v == 0 ? '0 ms（不重赛）' : '$v ms';
                   }(),
                 ),
-                description: const Text('首轮超过此延迟则重赛一轮，填 0 表示仅跑一轮不重赛（默认 40ms）'),
+                description: const Text('首轮超过此延迟则重赛一轮，填 0 表示仅跑一轮不重赛（默认 0）'),
                 onPressed: (_) async {
                   final raw = bind
                       .mainGetOptionSync(key: 'tcp-fast-race-target-ms')
                       .trim();
                   final ctrl =
-                      TextEditingController(text: raw.isEmpty ? '40' : raw);
+                      TextEditingController(text: raw.isEmpty ? '0' : raw);
                   final res = await showDialog<String>(
                     context: context,
                     builder: (ctx) => AlertDialog(
@@ -882,7 +882,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                         controller: ctrl,
                         keyboardType: TextInputType.number,
                         decoration: const InputDecoration(
-                          hintText: '默认 40（0 = 仅一轮不重赛，建议 20–80）',
+                          hintText: '默认 0（仅一轮不重赛；如需复赛可填 20–80）',
                         ),
                       ),
                       actions: [

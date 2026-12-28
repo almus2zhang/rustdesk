@@ -236,7 +236,7 @@ impl Client {
         let rematch_threshold_ms: u64 = Config::get_option("tcp-fast-race-target-ms")
             .trim()
             .parse::<u64>()
-            .unwrap_or(40);
+            .unwrap_or(0);
         for addr in hbb_common::tokio::net::lookup_host(target).await? {
             if let Some((mut best_stream, mut best_rtt)) =
                 Self::race_tcp_connect_once(addr, ms_timeout, RACE_WAYS).await
