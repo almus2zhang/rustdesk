@@ -178,8 +178,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             rdp.statusMessage.value =
                 '[40%] 连接通道波动，正在快速重建隧道并重试 ($attempt/2)...';
             rdp.connectionState.value = RdpManager.stateConnecting;
-            await Future.delayed(Duration(milliseconds: attempt == 1 ? 20000 : (attempt == 2 ? 30000 : 45000)));
-            if (!mounted) return;
+            // Close/rebuild old tunnel BEFORE backoff (manual-cancel order):
+            // host cleanup starts at tunnel close, waiting with it open
+            // wasted the backoff and new login hit the old session.
             if (widget.onRebuildRdpTunnel != null) {
               final rebuilt = await widget.onRebuildRdpTunnel!();
               if (!mounted) return;
@@ -189,10 +190,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 rdp.connectionState.value = RdpManager.stateError;
                 return;
               }
-              _activeRdpProfile = attempt >= 1
+              _activeRdpProfile = attempt >= 3
                   ? rebuilt.copyWith(graphicsMode: 3)
                   : rebuilt;
             }
+            await Future.delayed(Duration(milliseconds: attempt == 1 ? 12000 : (attempt == 2 ? 20000 : 30000)));
+            if (!mounted) return;
             _rdpRetrying = false;
             if (mounted) {
               await _startRdpSession();
