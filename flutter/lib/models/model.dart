@@ -1427,6 +1427,14 @@ class FfiModel with ChangeNotifier {
       parent.target?.inputModel.setRelativeMouseMode(false);
     }
 
+    if (type == 'port-forward-ready') {
+      final port = int.tryParse(text?.toString().trim() ?? '') ?? 0;
+      if (port > 0) {
+        RdpManager.instance.notifyPortForwardReady(port);
+      }
+      return;
+    }
+
     if (type == 'connecting-progress') {
       final rawMsg = text?.toString() ?? '';
       if (parent.target?.connType == ConnType.portForward) {

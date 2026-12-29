@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/mobile/rdp/rdp_manager.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -39,31 +40,41 @@ class RdpIdTunnel {
       ),
     );
 
+    final readyCompleter =
+        RdpManager.instance.registerPortForwardWaiter(localPort);
+
     ffi.start(
       peerId,
       isPortForward: true,
       isRdp: false,
     );
 
-    // Wait briefly for Rust io_loop to initialize its session command channel
-    // before registering the local port-forward listener.
-    // Note: RustDesk's PortForward mode connects & authenticates lazily when
-    // the local TCP listener (127.0.0.1:localPort) accepts FreeRDP / mstsc.
-    await Future.delayed(const Duration(milliseconds: 300));
-    debugPrint('[RDP_PERF] stage=TUNNEL_AFTER_300MS_WAIT dt_ms=${sw.elapsedMilliseconds} localPort=$localPort');
-
+    // Event-driven readiness: repeatedly invoke sessionAddPortForward (idempotent
+    // once session is registered in Rust) until Rust port_forward::listen binds
+    // 127.0.0.1:<localPort> and emits `port-forward-ready`.
     try {
-      await bind.sessionAddPortForward(
-        sessionId: ffi.sessionId,
-        localPort: localPort,
-        remoteHost: 'localhost',
-        remotePort: remoteRdpPort,
-      );
-      // Give the local TCP listener a brief moment to bind.
-      await Future.delayed(const Duration(milliseconds: 250));
-      debugPrint('[RDP_PERF] stage=TUNNEL_LISTENER_READY dt_ms=${sw.elapsedMilliseconds} localPort=$localPort');
+      const maxWaitMs = 2500;
+      int attempts = 0;
+      while (!readyCompleter.isCompleted && sw.elapsedMilliseconds < maxWaitMs) {
+        attempts++;
+        await bind.sessionAddPortForward(
+          sessionId: ffi.sessionId,
+          localPort: localPort,
+          remoteHost: 'localhost',
+          remotePort: remoteRdpPort,
+        );
+        if (readyCompleter.isCompleted) break;
+        await Future.any([
+          readyCompleter.future,
+          Future.delayed(const Duration(milliseconds: 25)),
+        ]);
+      }
+      RdpManager.instance.unregisterPortForwardWaiter(localPort);
+      debugPrint(
+          '[RDP_PERF] stage=TUNNEL_LISTENER_READY dt_ms=${sw.elapsedMilliseconds} localPort=$localPort eventReady=${readyCompleter.isCompleted} attempts=$attempts');
       return RdpIdTunnel._(peerId, localPort, ffi);
     } catch (e) {
+      RdpManager.instance.unregisterPortForwardWaiter(localPort);
       try {
         ffi.close();
         ffi.dialogManager.dismissAll();

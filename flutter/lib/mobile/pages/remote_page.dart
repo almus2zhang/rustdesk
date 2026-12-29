@@ -151,14 +151,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         final isTunnelConn = profile.useAviTunnel ||
             profile.host == '127.0.0.1' ||
             profile.host == 'localhost';
-        if (isTunnelConn &&
+        final isRetryableErr = msg.contains('0x0002000D') ||
+            msg.contains('TRANSPORT_FAILED') ||
+            msg.contains('ERRCONNECT_ACTIVATION_TIMEOUT') ||
+            msg.contains('0x00020010') ||
+            msg.contains('FIRST_FRAME_TIMEOUT');
+        if ((isTunnelConn || msg.contains('FIRST_FRAME_TIMEOUT')) &&
             _rdpAviRetryCount < 2 &&
-            (msg.contains('0x0002000D') || msg.contains('TRANSPORT_FAILED'))) {
+            isRetryableErr) {
           _rdpAviRetryCount++;
+          debugPrint(
+              '[RDP_PERF] stage=UI_AUTO_RETRY attempt=$_rdpAviRetryCount reason=$msg');
           rdp.connectionState.value = RdpManager.stateConnecting;
           rdp.statusMessage.value =
               '[40%] 连接通道波动，正在自动重连 ($_rdpAviRetryCount/2)...';
-          Future.delayed(const Duration(milliseconds: 1200), () {
+          rdp.disconnect();
+          Future.delayed(const Duration(milliseconds: 800), () {
             if (mounted) {
               _startRdpSession();
             }

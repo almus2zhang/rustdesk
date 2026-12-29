@@ -1604,8 +1604,8 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopScaleFactor, static_cast<UINT32>(clampedDpi));
     freerdp_settings_set_uint32(settings, FreeRDP_DeviceScaleFactor, 100);
     freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, static_cast<UINT32>(colorDepth));
-    freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, isLocalTunnel ? 45000 : 8000);
-    freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, isLocalTunnel ? 45000 : 10000);
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, isLocalTunnel ? 15000 : 8000);
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, isLocalTunnel ? 15000 : 10000);
 
     // graphicsMode: 0=HYBRID, 1=OFFICE_SHARP_RFX, 2=VIDEO_AVC444, 3=LEGACY_GDI
     // bandwidthProfile: 0=AUTO, 1=LOW_DATA, 2=BALANCED, 3=HIGH_QUALITY
@@ -1638,6 +1638,11 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_bool(settings, FreeRDP_SupportVideoOptimized, graphicsMode == 2);
 
     // 网络自适应、协议压缩与缓存优化（Windows 11 RDPGFX 依赖 NetworkAutoDetect 维持通道）
+    // 显式关闭 UDP Multitransport：TCP 隧道（127.0.0.1:localPort）无 UDP 通路，
+    // FreeRDP 3.9 默认开启 SupportMultitransport=TRUE 会使 Win11 在 LICENSE_STATE_COMPLETED 后
+    // 进入 MULTITRANSPORT_BOOTSTRAPPING_REQUEST 干等约 5 秒 UDP 超时才回退到通道 1003。
+    freerdp_settings_set_bool(settings, FreeRDP_SupportMultitransport, FALSE);
+    freerdp_settings_set_uint32(settings, FreeRDP_MultitransportFlags, 0);
     freerdp_settings_set_uint32(settings, FreeRDP_ConnectionType, connType);
     freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_CompressionEnabled, TRUE);
@@ -1712,7 +1717,33 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
             notifyState(ctx, 2, "已连接");
         }
         bool lastSuppressed = false;
+        const auto postConnectTime = std::chrono::steady_clock::now();
+        bool refreshRectSent = false;
         while (ctx->running.load() && !freerdp_shall_disconnect_context(ctx->instance->context)) {
+            if (!ctx->firstFrameShown.load(std::memory_order_acquire)) {
+                const auto waitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - postConnectTime).count();
+                if (!refreshRectSent && waitMs >= 2500) {
+                    refreshRectSent = true;
+                    if (ctx->instance->context->update && ctx->instance->context->update->RefreshRect) {
+                        RECTANGLE_16 rect{};
+                        rect.left = 0;
+                        rect.top = 0;
+                        rect.right = static_cast<UINT16>(ctx->desktopWidth.load());
+                        rect.bottom = static_cast<UINT16>(ctx->desktopHeight.load());
+                        ctx->instance->context->update->RefreshRect(ctx->instance->context, 1, &rect);
+                        PERF_LOG("[RDP_PERF] stage=FREERDP_REFRESH_RECT_NUDGE t_ms=%lld wait_ms=%lld",
+                                 elapsedMs(ctx), static_cast<long long>(waitMs));
+                    }
+                } else if (waitMs >= 8000) {
+                    PERF_LOG("[RDP_PERF] stage=FREERDP_FIRST_FRAME_TIMEOUT t_ms=%lld wait_ms=%lld",
+                             elapsedMs(ctx), static_cast<long long>(waitMs));
+                    notifyState(ctx, 3, "等待首帧画面超时 (FIRST_FRAME_TIMEOUT)");
+                    freerdp_disconnect(ctx->instance);
+                    releaseContext(ctx);
+                    return;
+                }
+            }
             bool wantSuppressed = ctx->desiredOutputSuppressed.load();
             if (wantSuppressed != lastSuppressed && ctx->instance->context->update &&
                 ctx->instance->context->update->SuppressOutput) {

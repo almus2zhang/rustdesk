@@ -58,6 +58,7 @@ pub async fn listen(
     let addr = listener.local_addr()?;
     log::info!("listening on port {:?}", addr);
     log::info!("[RDP_PERF] stage=RUST_PF_LISTENING local_addr={:?} remote={}:{}", addr, remote_host, remote_port);
+    interface.msgbox("port-forward-ready", "", &addr.port().to_string(), "");
     let is_rdp = port == 0;
     if is_rdp {
         run_rdp(addr.port());

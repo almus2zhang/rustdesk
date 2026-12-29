@@ -881,6 +881,25 @@ class RdpManager {
   Timer? _statsTimer;
   QualityMonitorModel? _boundQualityMonitor;
 
+  final Map<int, Completer<void>> _portForwardReadyCompleters = {};
+
+  Completer<void> registerPortForwardWaiter(int localPort) {
+    final c = Completer<void>();
+    _portForwardReadyCompleters[localPort] = c;
+    return c;
+  }
+
+  void unregisterPortForwardWaiter(int localPort) {
+    _portForwardReadyCompleters.remove(localPort);
+  }
+
+  void notifyPortForwardReady(int localPort) {
+    final c = _portForwardReadyCompleters.remove(localPort);
+    if (c != null && !c.isCompleted) {
+      c.complete();
+    }
+  }
+
   void setShowQualityMonitor(bool show, QualityMonitorModel qm) {
     showQualityMonitor.value = show;
     _boundQualityMonitor = qm;
