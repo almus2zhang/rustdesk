@@ -324,23 +324,35 @@ class RdpPlatformController(
     private fun handleDisconnect() {
         val b = bridge
         bridge = null
+        val proxy = aviProxy
+        aviProxy = null
+        val prod = surfaceProducer
+        surfaceProducer = null
         try {
             b?.detachSurface()
-            b?.disconnect()
-            b?.release()
         } catch (e: Throwable) {
-            Log.w(TAG, "bridge cleanup error: ${e.message}")
+            Log.w(TAG, "bridge detachSurface error: ${e.message}")
         }
         try {
-            aviProxy?.stop()
+            prod?.release()
         } catch (_: Throwable) {
         }
-        aviProxy = null
-        try {
-            surfaceProducer?.release()
-        } catch (_: Throwable) {
+        // Run native disconnect/join + proxy stop off the Android main thread so
+        // cancelling a stalled freerdp_connect() can never trigger an ANR.
+        if (b != null || proxy != null) {
+            Thread({
+                try {
+                    proxy?.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    b?.disconnect()
+                    b?.release()
+                } catch (e: Throwable) {
+                    Log.w(TAG, "bridge cleanup error: ${e.message}")
+                }
+            }, "rdp-disconnect-cleanup").start()
         }
-        surfaceProducer = null
     }
 
     fun dispose() {
