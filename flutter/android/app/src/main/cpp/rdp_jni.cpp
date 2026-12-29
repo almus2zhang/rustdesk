@@ -1667,7 +1667,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     // TcpAckTimeout 作用于整个会话（TCP_USER_TIMEOUT），直连保持 10s 以免弱网误断；本地隧道回环可缩短。
     const UINT32 tcpAckTimeoutMs = isRetry ? 7500 : 15000;
     const long long nudgeWaitMs = isRetry ? 1800 : 2000;
-    const long long firstFrameTimeoutMs = isRetry ? 8000 : 12000;
+    const long long firstFrameTimeoutMs = isRetry ? 6000 : 6000;
     freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, tcpConnTimeoutMs);
     freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, tcpAckTimeoutMs);
 
