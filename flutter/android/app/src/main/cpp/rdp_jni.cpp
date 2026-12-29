@@ -36,6 +36,7 @@
 #include <freerdp/channels/rdpei.h>
 #include <freerdp/event.h>
 #include <freerdp/error.h>
+#include <winpr/wlog.h>
 #include <openssl/core.h>
 #include <openssl/provider.h>
 #include <openssl/err.h>
@@ -1688,10 +1689,40 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     }
     LOGI("GDI initialized before connect (%dx%d, depth=%d)", width, height, colorDepth);
     PERF_LOG("[RDP_PERF] stage=JNI_GDI_INIT_DONE t_ms=%lld", elapsedMs(ctx));
+    PERF_LOG("[RDP_PERF] stage=JNI_SETTINGS_VERIFY t_ms=%lld multi=%d multiFlags=0x%x autoDetect=%d connType=%u nla=%d ext=%d tls=%d authPkg=%s tcpConn=%u tcpAck=%u",
+             elapsedMs(ctx),
+             freerdp_settings_get_bool(settings, FreeRDP_SupportMultitransport) ? 1 : 0,
+             freerdp_settings_get_uint32(settings, FreeRDP_MultitransportFlags),
+             freerdp_settings_get_bool(settings, FreeRDP_NetworkAutoDetect) ? 1 : 0,
+             freerdp_settings_get_uint32(settings, FreeRDP_ConnectionType),
+             freerdp_settings_get_bool(settings, FreeRDP_NlaSecurity) ? 1 : 0,
+             freerdp_settings_get_bool(settings, FreeRDP_ExtSecurity) ? 1 : 0,
+             freerdp_settings_get_bool(settings, FreeRDP_TlsSecurity) ? 1 : 0,
+             freerdp_settings_get_string(settings, FreeRDP_AuthenticationPackageList)
+                 ? freerdp_settings_get_string(settings, FreeRDP_AuthenticationPackageList)
+                 : "NULL",
+             freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout),
+             freerdp_settings_get_uint32(settings, FreeRDP_TcpAckTimeout));
 
     ctx->worker = std::thread([ctx]() {
+        static const char* kConnectLoggers[] = {
+            "com.freerdp.core.connection",
+            "com.freerdp.core.nla",
+            "com.freerdp.core.nego",
+            "com.freerdp.core.rdp",
+            "com.freerdp.core.autodetect",
+            "com.winpr.sspi",
+        };
+        auto setConnectLogLevel = [](DWORD lvl) {
+            for (const char* name : kConnectLoggers) {
+                wLog* l = WLog_Get(name);
+                if (l) WLog_SetLogLevel(l, lvl);
+            }
+        };
+        setConnectLogLevel(WLOG_DEBUG);
         PERF_LOG("[RDP_PERF] stage=FREERDP_CONNECT_BEGIN t_ms=%lld", elapsedMs(ctx));
         if (!freerdp_connect(ctx->instance)) {
+            setConnectLogLevel(WLOG_WARN);
             UINT32 err = freerdp_get_last_error(ctx->instance->context);
             const char* errName = freerdp_get_last_error_name(err);
             const char* errDesc = freerdp_get_last_error_string(err);
@@ -1705,8 +1736,11 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
             releaseContext(ctx);
             return;
         }
-        PERF_LOG("[RDP_PERF] stage=FREERDP_CONNECT_RETURNED t_ms=%lld ok=1 firstFrameShown=%d",
-                 elapsedMs(ctx), ctx->firstFrameShown.load(std::memory_order_acquire) ? 1 : 0);
+        setConnectLogLevel(WLOG_WARN);
+        PERF_LOG("[RDP_PERF] stage=FREERDP_CONNECT_RETURNED t_ms=%lld ok=1 firstFrameShown=%d gfx=%p",
+                 elapsedMs(ctx),
+                 ctx->firstFrameShown.load(std::memory_order_acquire) ? 1 : 0,
+                 (void*)ctx->gfx);
         // 保持加载提示直到首帧真正通过 onEndPaint 渲染上屏，不再提前刷出空白 primary_buffer（消除白屏卡顿）
         if (!ctx->firstFrameShown.load(std::memory_order_acquire)) {
             char buf[128];
@@ -1725,19 +1759,40 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
                     std::chrono::steady_clock::now() - postConnectTime).count();
                 if (!refreshRectSent && waitMs >= 2500) {
                     refreshRectSent = true;
-                    if (ctx->instance->context->update && ctx->instance->context->update->RefreshRect) {
-                        RECTANGLE_16 rect{};
-                        rect.left = 0;
-                        rect.top = 0;
-                        rect.right = static_cast<UINT16>(ctx->desktopWidth.load());
-                        rect.bottom = static_cast<UINT16>(ctx->desktopHeight.load());
-                        ctx->instance->context->update->RefreshRect(ctx->instance->context, 1, &rect);
-                        PERF_LOG("[RDP_PERF] stage=FREERDP_REFRESH_RECT_NUDGE t_ms=%lld wait_ms=%lld",
-                                 elapsedMs(ctx), static_cast<long long>(waitMs));
+                    RECTANGLE_16 rect{};
+                    rect.left = 0;
+                    rect.top = 0;
+                    rect.right = static_cast<UINT16>(ctx->desktopWidth.load());
+                    rect.bottom = static_cast<UINT16>(ctx->desktopHeight.load());
+                    if (ctx->instance->context->update && ctx->instance->context->update->SuppressOutput) {
+                        ctx->instance->context->update->SuppressOutput(ctx->instance->context, 1, &rect);
                     }
+                    if (ctx->instance->context->update && ctx->instance->context->update->RefreshRect) {
+                        ctx->instance->context->update->RefreshRect(ctx->instance->context, 1, &rect);
+                    }
+                    void* winPtr = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lk(ctx->windowMutex);
+                        winPtr = (void*)ctx->window;
+                    }
+                    PERF_LOG("[RDP_PERF] stage=FREERDP_REFRESH_RECT_NUDGE t_ms=%lld wait_ms=%lld gfx=%p gdi=%p win=%p frames=%llu",
+                             elapsedMs(ctx), static_cast<long long>(waitMs),
+                             (void*)ctx->gfx,
+                             (void*)ctx->instance->context->gdi,
+                             winPtr,
+                             static_cast<unsigned long long>(g_rdp_frame_count.load(std::memory_order_relaxed)));
                 } else if (waitMs >= 8000) {
-                    PERF_LOG("[RDP_PERF] stage=FREERDP_FIRST_FRAME_TIMEOUT t_ms=%lld wait_ms=%lld",
-                             elapsedMs(ctx), static_cast<long long>(waitMs));
+                    void* winPtr = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lk(ctx->windowMutex);
+                        winPtr = (void*)ctx->window;
+                    }
+                    PERF_LOG("[RDP_PERF] stage=FREERDP_FIRST_FRAME_TIMEOUT t_ms=%lld wait_ms=%lld gfx=%p gdi=%p win=%p frames=%llu",
+                             elapsedMs(ctx), static_cast<long long>(waitMs),
+                             (void*)ctx->gfx,
+                             (void*)ctx->instance->context->gdi,
+                             winPtr,
+                             static_cast<unsigned long long>(g_rdp_frame_count.load(std::memory_order_relaxed)));
                     notifyState(ctx, 3, "等待首帧画面超时 (FIRST_FRAME_TIMEOUT)");
                     freerdp_disconnect(ctx->instance);
                     releaseContext(ctx);

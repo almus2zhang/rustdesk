@@ -1216,8 +1216,10 @@ class RdpManager {
         final args = call.arguments as Map?;
         final state = (args?['state'] as num?)?.toInt() ?? stateDisconnected;
         final msg = (args?['message'] as String?) ?? '';
-        connectionState.value = state;
+        // Update statusMessage BEFORE connectionState so GetX `ever(connectionState)`
+        // listeners (e.g. FIRST_FRAME_TIMEOUT auto-retry) see the new error message.
         statusMessage.value = msg;
+        connectionState.value = state;
         break;
       case 'onDesktopResized':
         final args = call.arguments as Map?;

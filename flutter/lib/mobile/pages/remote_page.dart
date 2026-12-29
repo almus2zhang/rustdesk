@@ -162,10 +162,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           _rdpAviRetryCount++;
           debugPrint(
               '[RDP_PERF] stage=UI_AUTO_RETRY attempt=$_rdpAviRetryCount reason=$msg');
-          rdp.connectionState.value = RdpManager.stateConnecting;
+          rdp.disconnect();
           rdp.statusMessage.value =
               '[40%] 连接通道波动，正在自动重连 ($_rdpAviRetryCount/2)...';
-          rdp.disconnect();
+          rdp.connectionState.value = RdpManager.stateConnecting;
           Future.delayed(const Duration(milliseconds: 800), () {
             if (mounted) {
               _startRdpSession();
