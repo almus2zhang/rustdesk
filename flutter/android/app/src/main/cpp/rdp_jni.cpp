@@ -1708,7 +1708,12 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, useAvc444V2);
     freerdp_settings_set_bool(settings, FreeRDP_SupportVideoOptimized, graphicsMode == 2);
 
-    // 网络自适应、协议压缩与缓存优化（Windows 11 RDPGFX 依赖 NetworkAutoDetect 维持通道）
+    // 网络自适应、协议压缩与缓存优化：
+    // Windows 11 RDPGFX 要求开启 NetworkAutoDetect，而 FreeRDP 3.9 开启
+    // NetworkAutoDetect=TRUE 时必须匹配 CONNECTION_TYPE_AUTODETECT(7)，否则
+    // Windows 不会发 1008 自动探测包，导致 FreeRDP 在 rdp_client_connect_auto_detect
+    // 干等 5.4 秒（expected messageChannelId=1008, got 1003）。
+    connType = CONNECTION_TYPE_AUTODETECT;
     freerdp_settings_set_uint32(settings, FreeRDP_ConnectionType, connType);
     freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_CompressionEnabled, TRUE);
