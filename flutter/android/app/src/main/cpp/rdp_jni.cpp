@@ -1818,19 +1818,20 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
         }
         bool lastSuppressed = false;
         const auto postConnectTime = std::chrono::steady_clock::now();
-        bool refreshRectSent = false;
+        long long lastNudgeMs = -100000;
         while (ctx->running.load() && !freerdp_shall_disconnect_context(ctx->instance->context)) {
             if (!ctx->firstFrameShown.load(std::memory_order_acquire)) {
                 const auto waitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - postConnectTime).count();
-                if (!refreshRectSent && waitMs >= nudgeWaitMs) {
-                    refreshRectSent = true;
+                if (waitMs >= nudgeWaitMs && waitMs - lastNudgeMs >= 2500) {
+                    lastNudgeMs = waitMs;
                     RECTANGLE_16 rect{};
                     rect.left = 0;
                     rect.top = 0;
                     rect.right = static_cast<UINT16>(ctx->desktopWidth.load());
                     rect.bottom = static_cast<UINT16>(ctx->desktopHeight.load());
                     if (ctx->instance->context->update && ctx->instance->context->update->SuppressOutput) {
+                        ctx->instance->context->update->SuppressOutput(ctx->instance->context, 0, nullptr);
                         ctx->instance->context->update->SuppressOutput(ctx->instance->context, 1, &rect);
                     }
                     if (ctx->instance->context->update && ctx->instance->context->update->RefreshRect) {

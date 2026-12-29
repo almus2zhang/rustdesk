@@ -189,7 +189,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 rdp.connectionState.value = RdpManager.stateError;
                 return;
               }
-              _activeRdpProfile = attempt >= 2
+              _activeRdpProfile = attempt >= 1
                   ? rebuilt.copyWith(graphicsMode: 3)
                   : rebuilt;
             }
