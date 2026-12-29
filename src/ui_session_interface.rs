@@ -750,6 +750,14 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn add_port_forward(&self, port: i32, remote_host: String, remote_port: i32) {
+        if remote_host == "rdp-ephemeral" {
+            self.send(Data::AddPortForward((
+                port,
+                "127.0.0.1".to_owned(),
+                remote_port,
+            )));
+            return;
+        }
         let mut config = self.load_config();
         if config
             .port_forwards
@@ -2116,7 +2124,7 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
             loop {
                 match receiver.recv().await {
                     Some(Data::AddPortForward((port, remote_host, remote_port))) => {
-                        if port <= 0 || remote_port <= 0 {
+                        if port <= 0 || remote_port <= 0 || queues.contains_key(&port) {
                             continue;
                         }
                         let (sender, receiver) = mpsc::unbounded_channel::<Data>();

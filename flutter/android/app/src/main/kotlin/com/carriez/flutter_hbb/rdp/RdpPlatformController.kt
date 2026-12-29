@@ -314,10 +314,11 @@ class RdpPlatformController(
         val audioCapture = wantAudioCapture && hasMicPerm
         val nlaEnabled = call.argument<Boolean>("nlaEnabled") ?: true
         val ignoreCert = call.argument<Boolean>("ignoreCert") ?: true
+        val isRetry = call.argument<Boolean>("isRetry") ?: false
 
         try {
             perfConnectStartNs = System.nanoTime()
-            Log.i("RDP_PERF", "[RDP_PERF] stage=KT_HANDLE_CONNECT_ENTER host=$rawHost port=$rawPort useDnsTxt=$useDnsTxt useAvi=$useAviTunnel size=${width}x$height dpi=$dpiScale gfx=$graphicsMode nla=$nlaEnabled")
+            Log.i("RDP_PERF", "[RDP_PERF] stage=KT_HANDLE_CONNECT_ENTER host=$rawHost port=$rawPort useDnsTxt=$useDnsTxt useAvi=$useAviTunnel size=${width}x$height dpi=$dpiScale gfx=$graphicsMode nla=$nlaEnabled isRetry=$isRetry")
             val producer = textureRegistry.createSurfaceProducer()
             producer.setSize(width, height)
             val surface = producer.surface
@@ -374,7 +375,8 @@ class RdpPlatformController(
                     clipboardSync = clipboardSync,
                     audioCapture = audioCapture,
                     nlaEnabled = nlaEnabled,
-                    ignoreCert = ignoreCert
+                    ignoreCert = ignoreCert,
+                    isRetry = isRetry
                 )
                 val tAfter = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
                 Log.i("RDP_PERF", "[RDP_PERF] stage=KT_NATIVE_CONNECT_RETURNED t_ms=$tAfter dt_ms=${tAfter - tBefore}")

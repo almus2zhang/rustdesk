@@ -827,6 +827,7 @@ class RdpManager {
     RdpProfile profile, {
     required int screenPhysW,
     required int screenPhysH,
+    bool isRetry = false,
   }) async {
     if (kIsWeb || !Platform.isAndroid) return false;
     final (w, h) = profile.resolveTargetSize(screenPhysW, screenPhysH);
@@ -843,7 +844,7 @@ class RdpManager {
     try {
       final sw = Stopwatch()..start();
       debugPrint(
-          '[RDP_PERF] stage=METHOD_CHANNEL_CONNECT_START host=${profile.host} port=${profile.port} size=${w}x$h dpi=${profile.dpiScale} gfx=${profile.graphicsMode} nla=${profile.nlaEnabled}');
+          '[RDP_PERF] stage=METHOD_CHANNEL_CONNECT_START host=${profile.host} port=${profile.port} size=${w}x$h dpi=${profile.dpiScale} gfx=${profile.graphicsMode} nla=${profile.nlaEnabled} isRetry=$isRetry');
       final res = await _channel.invokeMethod<Map>('connect', {
         'host': profile.host,
         'port': profile.port,
@@ -862,6 +863,7 @@ class RdpManager {
         'audioCapture': profile.enableMic,
         'nlaEnabled': profile.nlaEnabled,
         'ignoreCert': profile.ignoreCert,
+        'isRetry': isRetry,
       });
       debugPrint(
           '[RDP_PERF] stage=METHOD_CHANNEL_CONNECT_RETURNED dt_ms=${sw.elapsedMilliseconds} ok=${res != null && res['textureId'] != null}');

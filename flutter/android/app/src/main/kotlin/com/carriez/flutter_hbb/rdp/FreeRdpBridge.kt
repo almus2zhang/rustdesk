@@ -63,7 +63,8 @@ class FreeRdpBridge(private val callback: RdpNativeCallback) {
         audioMode: Int = 0,
         audioCapture: Boolean = false,
         nlaEnabled: Boolean = true,
-        ignoreCert: Boolean = true
+        ignoreCert: Boolean = true,
+        isRetry: Boolean = false
     ): Boolean {
         initContext()
         return nativeConnect(
@@ -91,7 +92,8 @@ class FreeRdpBridge(private val callback: RdpNativeCallback) {
             audioMode = audioMode,
             audioCapture = audioCapture,
             nlaEnabled = nlaEnabled,
-            ignoreCert = ignoreCert
+            ignoreCert = ignoreCert,
+            isRetry = isRetry
         )
     }
 
@@ -176,7 +178,8 @@ class FreeRdpBridge(private val callback: RdpNativeCallback) {
         audioMode: Int,
         audioCapture: Boolean,
         nlaEnabled: Boolean,
-        ignoreCert: Boolean
+        ignoreCert: Boolean,
+        isRetry: Boolean
     ): Boolean
 
     private external fun nativeAttachSurface(handle: Long, surface: Surface, width: Int, height: Int)

@@ -1254,6 +1254,32 @@ static DWORD onVerifyChangedCertificateEx(freerdp* instance, const char* host, U
     return ignoreCert ? 2 : 0;
 }
 
+static void onConnectionStateChange(void* context, const ConnectionStateChangeEventArgs* e) {
+    auto* custom = reinterpret_cast<CustomRdpContext*>(context);
+    if (!custom || !custom->holder || !e || !custom->common.context.settings) return;
+    rdpSettings* settings = custom->common.context.settings;
+    // 在 MCS Connect Initial 发出前（<= MCS_CREATE_REQUEST，含重定向回到 NEGO 时）保持
+    // FreeRDP_NetworkAutoDetect=FALSE，使 gcc_write_client_core_data 不发
+    // RNS_UD_CS_SUPPORT_NETCHAR_AUTODETECT（跳过 Windows 11 建连期 5.1s 带宽探测干等）；
+    // MCS Connect Initial 一旦发出进入 MCS_CREATE_RESPONSE（因 SupportHeartbeatPdu=TRUE
+    // 已启用并随后加入 messageChannelId=1008），立即切换 FreeRDP_NetworkAutoDetect=TRUE，
+    // 让 autodetect 模块在 1008 通道正常回复会话期 RDPEGFX 连续 RTT/带宽探测（SEC_AUTODETECT_RSP），
+    // 消除 FreeRDP 3.9.0 autodetect.c:832 拒绝会话期 RTT 包引发的 ERRBASE_SUCCESS 断连（对应上游 8a6d36256）。
+    if (e->state <= CONNECTION_STATE_MCS_CREATE_REQUEST) {
+        if (freerdp_settings_get_bool(settings, FreeRDP_NetworkAutoDetect)) {
+            freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, FALSE);
+        }
+    } else if (e->state >= CONNECTION_STATE_MCS_CREATE_RESPONSE) {
+        if (!freerdp_settings_get_bool(settings, FreeRDP_NetworkAutoDetect)) {
+            freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, TRUE);
+            PERF_LOG("[RDP_PERF] stage=FREERDP_AUTODETECT_RUNTIME_ENABLED t_ms=%lld state=%d(%s)",
+                     elapsedMs(custom->holder),
+                     e->state,
+                     freerdp_state_string(static_cast<CONNECTION_STATE>(e->state)));
+        }
+    }
+}
+
 static BOOL onPreConnect(freerdp* instance) {
     auto* custom = reinterpret_cast<CustomRdpContext*>(instance->context);
     if (custom && custom->holder) {
@@ -1281,7 +1307,8 @@ static BOOL onPreConnect(freerdp* instance) {
 
     int rcConn = PubSub_SubscribeChannelConnected(context->pubSub, onChannelConnected);
     int rcDisc = PubSub_SubscribeChannelDisconnected(context->pubSub, onChannelDisconnected);
-    LOGI("PubSub subscribe: conn=%d disc=%d (0=OK)", rcConn, rcDisc);
+    int rcState = PubSub_SubscribeConnectionStateChange(context->pubSub, onConnectionStateChange);
+    LOGI("PubSub subscribe: conn=%d disc=%d state=%d (0=OK)", rcConn, rcDisc, rcState);
 
     if (!freerdp_client_load_addins(context->channels, settings)) {
         LOGE("freerdp_client_load_addins failed");
@@ -1404,6 +1431,16 @@ static BOOL onPostConnect(freerdp* instance) {
     context->update->EndPaint = onEndPaint;
     context->update->DesktopResize = onDesktopResize;
     rdpSettings* s = context->settings;
+    if (!freerdp_settings_get_bool(s, FreeRDP_NetworkAutoDetect)) {
+        freerdp_settings_set_bool(s, FreeRDP_NetworkAutoDetect, TRUE);
+    }
+    PERF_LOG("[RDP_PERF] stage=FREERDP_POST_CONNECT_SETTINGS t_ms=%lld autoDetect=%d heartbeat=%d gfxPipeline=%d connType=%u gfx=%p",
+             custom && custom->holder ? elapsedMs(custom->holder) : -1LL,
+             freerdp_settings_get_bool(s, FreeRDP_NetworkAutoDetect) ? 1 : 0,
+             freerdp_settings_get_bool(s, FreeRDP_SupportHeartbeatPdu) ? 1 : 0,
+             freerdp_settings_get_bool(s, FreeRDP_SupportGraphicsPipeline) ? 1 : 0,
+             freerdp_settings_get_uint32(s, FreeRDP_ConnectionType),
+             (void*)(custom && custom->holder ? custom->holder->gfx : nullptr));
     LOGI("PostConnect settings: GfxPipeline=%d GfxAVC444=%d GfxAVC444v2=%d GfxH264=%d "
          "RemoteFx=%d Progressive=%d ConnType=%u Compr=%d Depth=%u gfx=%p",
          freerdp_settings_get_bool(s, FreeRDP_SupportGraphicsPipeline),
@@ -1494,7 +1531,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
         jboolean fullWindowDrag, jboolean menuAnimations,
         jboolean clipboardSync, jint clipboardScope, jint audioMode,
         jboolean audioCapture,
-        jboolean nlaEnabled, jboolean ignoreCert) {
+        jboolean nlaEnabled, jboolean ignoreCert, jboolean isRetry) {
     auto* ctx = reinterpret_cast<RdpContextHolder*>(handle);
     if (!ctx) return JNI_FALSE;
     if (ctx->worker.joinable()) {
@@ -1626,8 +1663,13 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopScaleFactor, static_cast<UINT32>(clampedDpi));
     freerdp_settings_set_uint32(settings, FreeRDP_DeviceScaleFactor, 100);
     freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, static_cast<UINT32>(colorDepth));
-    freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, isLocalTunnel ? 15000 : 8000);
-    freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, isLocalTunnel ? 15000 : 10000);
+    const UINT32 tcpConnTimeoutMs = isRetry ? 4500 : (isLocalTunnel ? 7500 : 7000);
+    // TcpAckTimeout 作用于整个会话（TCP_USER_TIMEOUT），直连保持 10s 以免弱网误断；本地隧道回环可缩短。
+    const UINT32 tcpAckTimeoutMs = isLocalTunnel ? 7500 : 10000;
+    const long long nudgeWaitMs = isRetry ? 1800 : 2000;
+    const long long firstFrameTimeoutMs = isRetry ? 4500 : 6000;
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, tcpConnTimeoutMs);
+    freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, tcpAckTimeoutMs);
 
     // graphicsMode: 0=HYBRID, 1=OFFICE_SHARP_RFX, 2=VIDEO_AVC444, 3=LEGACY_GDI
     // bandwidthProfile: 0=AUTO, 1=LOW_DATA, 2=BALANCED, 3=HIGH_QUALITY
@@ -1659,10 +1701,13 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, useAvc444V2);
     freerdp_settings_set_bool(settings, FreeRDP_SupportVideoOptimized, graphicsMode == 2);
 
-    // 关闭建连期 NetworkAutoDetect（ce577a752 实测在 CONNECT_TIME_AUTO_DETECT_REQUEST 干等 5.1s），
-    // 同时保持 SupportMultitransport=FALSE 与事件驱动隧道就绪（无 2aa5ed625 中的 80+80ms 竞态与异步初始化改动）。
+    // 两阶段 AutoDetect：
+    // 1) MCS Connect Initial 前设为 FALSE，不宣告 RNS_UD_CS_SUPPORT_NETCHAR_AUTODETECT，消除建连期 5.1s 干等；
+    // 2) 同时保持 SupportHeartbeatPdu=TRUE 以建立并加入 messageChannelId=1008，并在 MCS_CREATE_RESPONSE
+    //    状态回调（onConnectionStateChange）立即恢复 NetworkAutoDetect=TRUE，正常应答 1008 通道会话期连续 RTT/BW 探测。
     freerdp_settings_set_bool(settings, FreeRDP_SupportMultitransport, FALSE);
     freerdp_settings_set_uint32(settings, FreeRDP_MultitransportFlags, 0);
+    freerdp_settings_set_bool(settings, FreeRDP_SupportHeartbeatPdu, TRUE);
     freerdp_settings_set_uint32(settings, FreeRDP_ConnectionType, connType);
     freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, FALSE);
     freerdp_settings_set_bool(settings, FreeRDP_CompressionEnabled, TRUE);
@@ -1708,11 +1753,12 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     }
     LOGI("GDI initialized before connect (%dx%d, depth=%d)", width, height, colorDepth);
     PERF_LOG("[RDP_PERF] stage=JNI_GDI_INIT_DONE t_ms=%lld", elapsedMs(ctx));
-    PERF_LOG("[RDP_PERF] stage=JNI_SETTINGS_VERIFY t_ms=%lld multi=%d multiFlags=0x%x autoDetect=%d connType=%u nla=%d ext=%d tls=%d authPkg=%s tcpConn=%u tcpAck=%u",
+    PERF_LOG("[RDP_PERF] stage=JNI_SETTINGS_VERIFY t_ms=%lld multi=%d multiFlags=0x%x autoDetectInit=%d heartbeat=%d connType=%u nla=%d ext=%d tls=%d authPkg=%s tcpConn=%u tcpAck=%u isRetry=%d ffTimeout=%lld",
              elapsedMs(ctx),
              freerdp_settings_get_bool(settings, FreeRDP_SupportMultitransport) ? 1 : 0,
              freerdp_settings_get_uint32(settings, FreeRDP_MultitransportFlags),
              freerdp_settings_get_bool(settings, FreeRDP_NetworkAutoDetect) ? 1 : 0,
+             freerdp_settings_get_bool(settings, FreeRDP_SupportHeartbeatPdu) ? 1 : 0,
              freerdp_settings_get_uint32(settings, FreeRDP_ConnectionType),
              freerdp_settings_get_bool(settings, FreeRDP_NlaSecurity) ? 1 : 0,
              freerdp_settings_get_bool(settings, FreeRDP_ExtSecurity) ? 1 : 0,
@@ -1721,9 +1767,11 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
                  ? freerdp_settings_get_string(settings, FreeRDP_AuthenticationPackageList)
                  : "NULL",
              freerdp_settings_get_uint32(settings, FreeRDP_TcpConnectTimeout),
-             freerdp_settings_get_uint32(settings, FreeRDP_TcpAckTimeout));
+             freerdp_settings_get_uint32(settings, FreeRDP_TcpAckTimeout),
+             isRetry ? 1 : 0,
+             firstFrameTimeoutMs);
 
-    ctx->worker = std::thread([ctx]() {
+    ctx->worker = std::thread([ctx, nudgeWaitMs, firstFrameTimeoutMs]() {
         static const char* kConnectLoggers[] = {
             "com.freerdp.core.connection",
             "com.freerdp.core.nla",
@@ -1775,7 +1823,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
             if (!ctx->firstFrameShown.load(std::memory_order_acquire)) {
                 const auto waitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - postConnectTime).count();
-                if (!refreshRectSent && waitMs >= 2500) {
+                if (!refreshRectSent && waitMs >= nudgeWaitMs) {
                     refreshRectSent = true;
                     RECTANGLE_16 rect{};
                     rect.left = 0;
@@ -1799,7 +1847,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
                              (void*)ctx->instance->context->gdi,
                              winPtr,
                              static_cast<unsigned long long>(g_rdp_frame_count.load(std::memory_order_relaxed)));
-                } else if (waitMs >= 8000) {
+                } else if (waitMs >= firstFrameTimeoutMs) {
                     void* winPtr = nullptr;
                     {
                         std::lock_guard<std::mutex> lk(ctx->windowMutex);

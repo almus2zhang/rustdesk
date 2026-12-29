@@ -164,7 +164,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             msg.contains('0x00020010') ||
             msg.contains('FIRST_FRAME_TIMEOUT');
         if ((isTunnelConn || msg.contains('FIRST_FRAME_TIMEOUT')) &&
-            _rdpAviRetryCount < 2 &&
+            _rdpAviRetryCount < 1 &&
             isRetryableErr) {
           _rdpRetrying = true;
           _rdpAviRetryCount++;
@@ -176,9 +176,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             if (!mounted) return;
             rdp.isActive.value = true;
             rdp.statusMessage.value =
-                '[40%] 连接通道波动，正在重建隧道并重连 ($attempt/2)...';
+                '[40%] 连接通道波动，正在快速重建隧道并重试 ($attempt/1)...';
             rdp.connectionState.value = RdpManager.stateConnecting;
-            await Future.delayed(const Duration(milliseconds: 300));
+            await Future.delayed(const Duration(milliseconds: 150));
             if (!mounted) return;
             if (widget.onRebuildRdpTunnel != null) {
               final rebuilt = await widget.onRebuildRdpTunnel!();
@@ -207,6 +207,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       profile,
       screenPhysW: physW,
       screenPhysH: physH,
+      isRetry: _rdpAviRetryCount > 0,
     );
     if (ok && mounted) {
       _applyRdpDisplaySize(rdp.desktopWidth.value, rdp.desktopHeight.value);

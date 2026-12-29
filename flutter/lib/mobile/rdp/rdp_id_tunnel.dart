@@ -52,29 +52,45 @@ class RdpIdTunnel {
       isRdp: false,
     );
 
-    // Event-driven readiness: repeatedly invoke sessionAddPortForward (idempotent
-    // once session is registered in Rust) until Rust port_forward::listen binds
-    // 127.0.0.1:<localPort> and emits `port-forward-ready`.
+    // Event-driven readiness: invoke sessionAddPortForward with non-persisted
+    // `rdp-ephemeral` marker until Rust port_forward::listen binds
+    // 127.0.0.1:<localPort> and emits `port-forward-ready` (typically 1–15ms).
     try {
-      const maxWaitMs = 2500;
+      const maxWaitMs = 1500;
       int attempts = 0;
       while (!readyCompleter.isCompleted && sw.elapsedMilliseconds < maxWaitMs) {
         attempts++;
         await bind.sessionAddPortForward(
           sessionId: ffi.sessionId,
           localPort: localPort,
-          remoteHost: 'localhost',
+          remoteHost: 'rdp-ephemeral',
           remotePort: remoteRdpPort,
         );
         if (readyCompleter.isCompleted) break;
         await Future.any([
           readyCompleter.future,
-          Future.delayed(const Duration(milliseconds: 25)),
+          Future.delayed(const Duration(milliseconds: 100)),
         ]);
       }
+      final isReady = readyCompleter.isCompleted;
       RdpManager.instance.unregisterPortForwardWaiter(localPort);
       debugPrint(
-          '[RDP_PERF] stage=TUNNEL_LISTENER_READY dt_ms=${sw.elapsedMilliseconds} localPort=$localPort eventReady=${readyCompleter.isCompleted} attempts=$attempts');
+          '[RDP_PERF] stage=TUNNEL_LISTENER_READY dt_ms=${sw.elapsedMilliseconds} localPort=$localPort eventReady=$isReady attempts=$attempts');
+      if (!isReady) {
+        try {
+          ffi.close();
+          ffi.dialogManager.dismissAll();
+        } catch (_) {}
+        if (showToast && context != null && context.mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: const Text('本地 RDP 隧道监听启动超时，请重试'),
+              backgroundColor: Colors.red.shade700,
+            ),
+          );
+        }
+        return null;
+      }
       return RdpIdTunnel._(peerId, localPort, ffi);
     } catch (e) {
       RdpManager.instance.unregisterPortForwardWaiter(localPort);

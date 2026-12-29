@@ -82,17 +82,21 @@ pub async fn listen(
                                 interface.msgbox("error", "Error", &err.to_string(), "");
                             }
                             log::info!("connection from {:?} closed", addr);
-                       });
+                        });
                     }
                     Err(err) => {
-                        interface.on_establish_connection_error(err.to_string());
+                        let err_str = err.to_string();
+                        log::warn!("[RDP_PERF] stage=RUST_PF_CONNECT_ERR err={}", err_str);
+                        interface.on_establish_connection_error(err_str);
                     }
-                    _ => {}
+                    Ok(None) => {
+                        log::warn!("[RDP_PERF] stage=RUST_PF_CONNECT_ABORTED");
+                    }
                 }
             }
             d = ui_receiver.recv() => {
                 match d {
-                    Some(Data::Close) => {
+                    None | Some(Data::Close) => {
                         break;
                     }
                     Some(Data::NewRDP) => {
@@ -124,8 +128,16 @@ async fn connect_and_login(
     };
     let pf_start = std::time::Instant::now();
     log::info!("[RDP_PERF] stage=RUST_PF_CLIENT_START_BEGIN id={} conn_type={:?}", id, conn_type);
+    // Bound only the transport establishment (rendezvous/punch/relay) so a dead
+    // tunnel fails fast; password / 2FA input afterwards is not time-limited here.
     let ((mut stream, direct, _pk, _kcp, _stream_type), (feedback, rendezvous_server)) =
-        Client::start(id, key, token, conn_type, interface.clone()).await?;
+        match timeout(8000, Client::start(id, key, token, conn_type, interface.clone())).await {
+            Ok(res) => res?,
+            Err(_) => {
+                log::warn!("[RDP_PERF] stage=RUST_PF_CLIENT_START_TIMEOUT dt_ms={}", pf_start.elapsed().as_millis());
+                bail!("Rdesk 隧道建立超时 (8s)");
+            }
+        };
     log::info!("[RDP_PERF] stage=RUST_PF_CLIENT_START_DONE dt_ms={} direct={}", pf_start.elapsed().as_millis(), direct);
     interface.msgbox(
         "connecting-progress",
@@ -138,6 +150,7 @@ async fn connect_and_login(
     let mut received = false;
 
     let _keep_it = hc_connection(feedback, rendezvous_server, token).await;
+    let mut ui_closed = false;
 
     loop {
         tokio::select! {
@@ -180,8 +193,11 @@ async fn connect_and_login(
                     bail!("Reset by the peer");
                 }
             },
-            d = ui_receiver.recv() => {
+            d = ui_receiver.recv(), if !ui_closed => {
                 match d {
+                    None => {
+                        ui_closed = true;
+                    }
                     Some(Data::Login((os_username, os_password, password, remember))) => {
                         interface.handle_login_from_ui(os_username, os_password, password, remember, &mut stream).await;
                     }
