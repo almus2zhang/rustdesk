@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 class RdpPlatformController(
     private val context: Context,
     flutterEngine: FlutterEngine
-) : MethodChannel.MethodCallHandler, RdpNativeCallback {
+) : MethodChannel.MethodCallHandler {
 
     companion object {
         private const val TAG = "RdpPlatformController"
@@ -32,10 +32,87 @@ class RdpPlatformController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
-    private var bridge: FreeRdpBridge? = null
-    private var aviProxy: AviRdpLocalProxy? = null
+    @Volatile private var bridge: FreeRdpBridge? = null
+    @Volatile private var aviProxy: AviRdpLocalProxy? = null
     private var surfaceProducer: TextureRegistry.SurfaceProducer? = null
     private var envInitialized = false
+
+    private inner class ScopedBridgeCallback : RdpNativeCallback {
+        @Volatile var owner: FreeRdpBridge? = null
+        private fun isActive(): Boolean {
+            val o = owner
+            return o != null && bridge === o
+        }
+
+        override fun onConnectionStateChanged(state: Int, message: String) {
+            if (!isActive()) {
+                Log.i("RDP_PERF", "[RDP_PERF] stage=KT_STATE_CB_IGNORED_STALE state=$state msg=$message")
+                return
+            }
+            val elapsedMs = if (perfConnectStartNs > 0L) (System.nanoTime() - perfConnectStartNs) / 1_000_000L else -1L
+            Log.i("RDP_PERF", "[RDP_PERF] stage=KT_STATE_CB t_ms=$elapsedMs state=$state msg=$message")
+            val fullMsg = if (state == 3) {
+                val aviErr = aviProxy?.lastError
+                if (!aviErr.isNullOrEmpty()) "$message\n[AVI: $aviErr]" else message
+            } else {
+                message
+            }
+            mainHandler.post {
+                if (!isActive()) return@post
+                channel.invokeMethod("onStateChanged", mapOf("state" to state, "message" to fullMsg))
+            }
+        }
+
+        override fun onH264Frame(nalu: ByteArray) {}
+
+        override fun onRemoteClipboardText(text: String) {
+            if (!isActive()) return
+            mainHandler.post {
+                if (!isActive()) return@post
+                channel.invokeMethod("onRemoteClipboardText", mapOf("text" to text))
+            }
+        }
+
+        override fun onRemoteImageAvailable(formatId: Int, isPng: Boolean) {}
+        override fun onRemoteImageData(data: ByteArray, isPng: Boolean) {}
+        override fun onRemoteFileListAvailable(names: Array<String>, sizes: LongArray, isDirs: BooleanArray) {}
+        override fun onRemoteFileChunk(streamId: Int, ok: Boolean, data: ByteArray?) {}
+
+        override fun onPointerUpdated(mode: Int, width: Int, height: Int, hotX: Int, hotY: Int, rgba: ByteArray?) {
+            if (!isActive()) return
+            mainHandler.post {
+                if (!isActive()) return@post
+                channel.invokeMethod(
+                    "onPointerUpdated",
+                    mapOf("mode" to mode, "width" to width, "height" to height, "hotX" to hotX, "hotY" to hotY, "rgba" to rgba)
+                )
+            }
+        }
+
+        override fun onPointerPosition(x: Int, y: Int) {
+            if (!isActive()) return
+            mainHandler.post {
+                if (!isActive()) return@post
+                channel.invokeMethod("onPointerPosition", mapOf("x" to x, "y" to y))
+            }
+        }
+
+        override fun onDesktopResized(width: Int, height: Int) {
+            if (!isActive()) return
+            mainHandler.post {
+                if (!isActive()) return@post
+                if (width > 0 && height > 0) {
+                    surfaceProducer?.let { producer ->
+                        if (producer.width != width || producer.height != height) {
+                            producer.setSize(width, height)
+                            bridge?.attachSurface(producer.surface, width, height)
+                        }
+                    }
+                }
+                channel.invokeMethod("onDesktopResized", mapOf("width" to width, "height" to height))
+            }
+        }
+    }
 
     @Volatile private var activeTargetHost: String = ""
     @Volatile private var activeTargetPort: Int = 3389
@@ -246,10 +323,12 @@ class RdpPlatformController(
             val surface = producer.surface
             surfaceProducer = producer
 
-            val b = FreeRdpBridge(this)
+            val scopedCb = ScopedBridgeCallback()
+            val b = FreeRdpBridge(scopedCb)
+            scopedCb.owner = b
+            bridge = b
             b.initContext()
             b.attachSurface(surface, width, height)
-            bridge = b
             val initMs = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
             Log.i("RDP_PERF", "[RDP_PERF] stage=KT_SURFACE_AND_CTX_READY t_ms=$initMs")
 
@@ -274,7 +353,7 @@ class RdpPlatformController(
                     aviProxy = proxy
                     connectHost = "127.0.0.1"
                     connectPort = localPort
-                    onConnectionStateChanged(
+                    scopedCb.onConnectionStateChanged(
                         FreeRdpBridge.STATE_CONNECTING,
                         "已建立伪装 AVI 通道 ($targetHost:$targetPort)，正在连接 RDP..."
                     )
@@ -304,14 +383,14 @@ class RdpPlatformController(
             if (useDnsTxt) {
                 val tDnsStart = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
                 Log.i("RDP_PERF", "[RDP_PERF] stage=KT_DNS_TXT_START t_ms=$tDnsStart host=$rawHost")
-                onConnectionStateChanged(FreeRdpBridge.STATE_CONNECTING, "正在解析 DNS TXT: $rawHost ...")
+                scopedCb.onConnectionStateChanged(FreeRdpBridge.STATE_CONNECTING, "正在解析 DNS TXT: $rawHost ...")
                 ioExecutor.execute {
                     val resolved = DnsTxtResolver.resolveEndpointBlocking(rawHost)
                     val tDnsDone = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
                     resolved.onSuccess { (ip, port) ->
                         Log.i("RDP_PERF", "[RDP_PERF] stage=KT_DNS_TXT_DONE t_ms=$tDnsDone ok=true ip=$ip port=$port")
                         if (bridge !== b) return@onSuccess
-                        onConnectionStateChanged(
+                        scopedCb.onConnectionStateChanged(
                             FreeRdpBridge.STATE_CONNECTING,
                             "已解析 $ip:$port，正在连接..."
                         )
@@ -319,7 +398,7 @@ class RdpPlatformController(
                     }.onFailure { err ->
                         Log.i("RDP_PERF", "[RDP_PERF] stage=KT_DNS_TXT_DONE t_ms=$tDnsDone ok=false err=${err.message}")
                         if (bridge !== b) return@onFailure
-                        onConnectionStateChanged(
+                        scopedCb.onConnectionStateChanged(
                             FreeRdpBridge.STATE_ERROR,
                             err.message ?: "DNS TXT 解析失败"
                         )
@@ -373,77 +452,5 @@ class RdpPlatformController(
         handleDisconnect()
         channel.setMethodCallHandler(null)
         ioExecutor.shutdownNow()
-    }
-
-    override fun onConnectionStateChanged(state: Int, message: String) {
-        val elapsedMs = if (perfConnectStartNs > 0L) (System.nanoTime() - perfConnectStartNs) / 1_000_000L else -1L
-        Log.i("RDP_PERF", "[RDP_PERF] stage=KT_STATE_CB t_ms=$elapsedMs state=$state msg=$message")
-        val fullMsg = if (state == 3) {
-            val aviErr = aviProxy?.lastError
-            if (!aviErr.isNullOrEmpty()) "$message\n[AVI: $aviErr]" else message
-        } else {
-            message
-        }
-        mainHandler.post {
-            channel.invokeMethod("onStateChanged", mapOf("state" to state, "message" to fullMsg))
-        }
-    }
-
-    override fun onH264Frame(nalu: ByteArray) {
-        // Handled natively by FreeRDP MediaCodec backend
-    }
-
-    override fun onRemoteClipboardText(text: String) {
-        mainHandler.post {
-            channel.invokeMethod("onRemoteClipboardText", mapOf("text" to text))
-        }
-    }
-
-    override fun onRemoteImageAvailable(formatId: Int, isPng: Boolean) {}
-    override fun onRemoteImageData(data: ByteArray, isPng: Boolean) {}
-    override fun onRemoteFileListAvailable(names: Array<String>, sizes: LongArray, isDirs: BooleanArray) {}
-    override fun onRemoteFileChunk(streamId: Int, ok: Boolean, data: ByteArray?) {}
-
-    override fun onPointerUpdated(
-        mode: Int,
-        width: Int,
-        height: Int,
-        hotX: Int,
-        hotY: Int,
-        rgba: ByteArray?
-    ) {
-        mainHandler.post {
-            channel.invokeMethod(
-                "onPointerUpdated",
-                mapOf(
-                    "mode" to mode,
-                    "width" to width,
-                    "height" to height,
-                    "hotX" to hotX,
-                    "hotY" to hotY,
-                    "rgba" to rgba
-                )
-            )
-        }
-    }
-
-    override fun onPointerPosition(x: Int, y: Int) {
-        mainHandler.post {
-            channel.invokeMethod("onPointerPosition", mapOf("x" to x, "y" to y))
-        }
-    }
-
-    override fun onDesktopResized(width: Int, height: Int) {
-        mainHandler.post {
-            if (width > 0 && height > 0) {
-                surfaceProducer?.let { producer ->
-                    if (producer.width != width || producer.height != height) {
-                        producer.setSize(width, height)
-                        bridge?.attachSurface(producer.surface, width, height)
-                    }
-                }
-            }
-            channel.invokeMethod("onDesktopResized", mapOf("width" to width, "height" to height))
-        }
     }
 }

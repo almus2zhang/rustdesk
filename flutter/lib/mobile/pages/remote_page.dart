@@ -97,6 +97,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Worker? _rdpStateWorker;
   Timer? _rdpResizeTimer;
   int _rdpAviRetryCount = 0;
+  bool _rdpRetrying = false;
 
   void _applyRdpDisplaySize(int w, int h) {
     if (!mounted || w <= 0 || h <= 0) return;
@@ -145,10 +146,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _rdpStateWorker = ever<int>(rdp.connectionState, (st) {
       if (!mounted) return;
       if (st == RdpManager.stateConnected) {
+        _rdpRetrying = false;
         debugPrint('[RDP_PERF] stage=UI_STATE_CONNECTED size=${rdp.desktopWidth.value}x${rdp.desktopHeight.value}');
         gFFI.dialogManager.dismissAll();
         _applyRdpDisplaySize(rdp.desktopWidth.value, rdp.desktopHeight.value);
       } else if (st == RdpManager.stateError) {
+        if (_rdpRetrying) return;
         final msg = rdp.statusMessage.value.isNotEmpty
             ? rdp.statusMessage.value
             : 'RDP 连接失败';
@@ -163,26 +166,36 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         if ((isTunnelConn || msg.contains('FIRST_FRAME_TIMEOUT')) &&
             _rdpAviRetryCount < 2 &&
             isRetryableErr) {
+          _rdpRetrying = true;
           _rdpAviRetryCount++;
+          final attempt = _rdpAviRetryCount;
           debugPrint(
-              '[RDP_PERF] stage=UI_AUTO_RETRY attempt=$_rdpAviRetryCount reason=$msg');
-          rdp.disconnect();
-          rdp.statusMessage.value =
-              '[40%] 连接通道波动，正在重建隧道并重连 ($_rdpAviRetryCount/2)...';
-          rdp.connectionState.value = RdpManager.stateConnecting;
-          Future.delayed(const Duration(milliseconds: 500), () async {
+              '[RDP_PERF] stage=UI_AUTO_RETRY attempt=$attempt reason=$msg');
+          () async {
+            await rdp.disconnect();
+            if (!mounted) return;
+            rdp.isActive.value = true;
+            rdp.statusMessage.value =
+                '[40%] 连接通道波动，正在重建隧道并重连 ($attempt/2)...';
+            rdp.connectionState.value = RdpManager.stateConnecting;
+            await Future.delayed(const Duration(milliseconds: 300));
             if (!mounted) return;
             if (widget.onRebuildRdpTunnel != null) {
               final rebuilt = await widget.onRebuildRdpTunnel!();
               if (!mounted) return;
-              if (rebuilt != null) {
-                _activeRdpProfile = rebuilt;
+              if (rebuilt == null) {
+                _rdpRetrying = false;
+                rdp.statusMessage.value = 'RDP 隧道重建失败，请返回重试';
+                rdp.connectionState.value = RdpManager.stateError;
+                return;
               }
+              _activeRdpProfile = rebuilt;
             }
+            _rdpRetrying = false;
             if (mounted) {
-              _startRdpSession();
+              await _startRdpSession();
             }
-          });
+          }();
           return;
         }
         gFFI.dialogManager.dismissAll();

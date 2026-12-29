@@ -871,8 +871,8 @@ class RdpManager {
       }
       return false;
     } catch (e) {
-      connectionState.value = stateError;
       statusMessage.value = '连接初始化失败: $e';
+      connectionState.value = stateError;
       return false;
     }
   }

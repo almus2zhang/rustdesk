@@ -18,9 +18,10 @@ class RdpIdTunnel {
   RdpIdTunnel._(this.peerId, this.localPort, this._ffi);
 
   static Future<RdpIdTunnel?> open(
-    BuildContext context, {
+    BuildContext? context, {
     required String peerId,
     int remoteRdpPort = 3389,
+    bool showToast = true,
   }) async {
     final sw = Stopwatch()..start();
     debugPrint('[RDP_PERF] stage=TUNNEL_OPEN_START peer=$peerId remoteRdpPort=$remoteRdpPort');
@@ -31,14 +32,16 @@ class RdpIdTunnel {
     final ffi = FFI(null);
 
     // Show a lightweight non-blocking progress toast while starting tunnel.
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(
-      SnackBar(
-        content: Text('正在通过 RustDesk ID ($peerId) 建立 RDP 隧道...'),
-        duration: const Duration(seconds: 3),
-      ),
-    );
+    if (showToast && context != null && context.mounted) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text('正在通过 RustDesk ID ($peerId) 建立 RDP 隧道...'),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
 
     final readyCompleter =
         RdpManager.instance.registerPortForwardWaiter(localPort);
@@ -79,7 +82,7 @@ class RdpIdTunnel {
         ffi.close();
         ffi.dialogManager.dismissAll();
       } catch (_) {}
-      if (context.mounted) {
+      if (showToast && context != null && context.mounted) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(
             content: Text('启动本地 RDP 转发端口失败: $e'),

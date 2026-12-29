@@ -74,6 +74,7 @@ struct RdpContextHolder {
     std::atomic<bool> running{false};
     std::thread worker;
 #if !defined(USE_FREERDP_STUB)
+    std::mutex instanceMutex;
     freerdp* instance = nullptr;
     DispClientContext* disp = nullptr;
     RdpgfxClientContext* gfx = nullptr;
@@ -412,12 +413,17 @@ static bool ensureContext(RdpContextHolder* ctx) {
     return true;
 }
 
-// client context 由 freerdp_client_context_new 分配，须由 client free 释放。
+// client context 由 freerdp_client_context_new 分配，须在 worker 线程退出后统一释放。
 static void releaseContext(RdpContextHolder* ctx) {
-    if (ctx->instance && ctx->instance->context) {
-        freerdp_client_context_free(ctx->instance->context);
+    freerdp* inst = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(ctx->instanceMutex);
+        inst = ctx->instance;
+        ctx->instance = nullptr;
     }
-    ctx->instance = nullptr;
+    if (inst && inst->context) {
+        freerdp_client_context_free(inst->context);
+    }
 }
 
 static constexpr UINT32 RDP_CF_TEXT = 1;
@@ -1491,6 +1497,21 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
         jboolean nlaEnabled, jboolean ignoreCert) {
     auto* ctx = reinterpret_cast<RdpContextHolder*>(handle);
     if (!ctx) return JNI_FALSE;
+    if (ctx->worker.joinable()) {
+        ctx->running.store(false);
+#if !defined(USE_FREERDP_STUB)
+        {
+            std::lock_guard<std::mutex> lock(ctx->instanceMutex);
+            if (ctx->instance && ctx->instance->context) {
+                freerdp_abort_connect_context(ctx->instance->context);
+            }
+        }
+#endif
+        ctx->worker.join();
+#if !defined(USE_FREERDP_STUB)
+        releaseContext(ctx);
+#endif
+    }
 
     ctx->desktopWidth.store(width);
     ctx->desktopHeight.store(height);
@@ -1731,7 +1752,6 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
                      errName ? errName : "UNKNOWN", err);
             LOGE("freerdp_connect failed: %s - %s", msg, errDesc ? errDesc : "");
             notifyState(ctx, 3, msg);
-            releaseContext(ctx);
             return;
         }
         setConnectLogLevel(WLOG_WARN);
@@ -1793,7 +1813,6 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
                              static_cast<unsigned long long>(g_rdp_frame_count.load(std::memory_order_relaxed)));
                     notifyState(ctx, 3, "等待首帧画面超时 (FIRST_FRAME_TIMEOUT)");
                     freerdp_disconnect(ctx->instance);
-                    releaseContext(ctx);
                     return;
                 }
             }
@@ -1823,12 +1842,10 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
                 snprintf(msg, sizeof(msg), "会话中断: %s (0x%08X)", errName ? errName : "UNKNOWN", err);
                 notifyState(ctx, 3, msg);
                 freerdp_disconnect(ctx->instance);
-                releaseContext(ctx);
                 return;
             }
         }
         freerdp_disconnect(ctx->instance);
-        releaseContext(ctx);
         notifyState(ctx, 0, "已断开");
     });
     return JNI_TRUE;
@@ -1855,10 +1872,13 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeAttachSurface(
         }
     }
 #if !defined(USE_FREERDP_STUB)
-    if (ctx->instance && ctx->instance->context && ctx->instance->context->gdi &&
-        ctx->instance->context->gdi->primary_buffer) {
-        rdpGdi* gdi = ctx->instance->context->gdi;
-        renderBufferToWindow(ctx, gdi->primary_buffer, gdi->width, gdi->height, gdi->stride);
+    if (ctx->firstFrameShown.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(ctx->instanceMutex);
+        if (ctx->instance && ctx->instance->context && ctx->instance->context->gdi &&
+            ctx->instance->context->gdi->primary_buffer) {
+            rdpGdi* gdi = ctx->instance->context->gdi;
+            renderBufferToWindow(ctx, gdi->primary_buffer, gdi->width, gdi->height, gdi->stride);
+        }
     }
 #endif
 }
@@ -2199,8 +2219,11 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeDisconnect(
     if (!ctx) return;
     ctx->running.store(false);
 #if !defined(USE_FREERDP_STUB)
-    if (ctx->instance && ctx->instance->context) {
-        freerdp_abort_connect_context(ctx->instance->context);
+    {
+        std::lock_guard<std::mutex> lock(ctx->instanceMutex);
+        if (ctx->instance && ctx->instance->context) {
+            freerdp_abort_connect_context(ctx->instance->context);
+        }
     }
 #endif
     if (ctx->worker.joinable()) ctx->worker.join();
@@ -2213,8 +2236,11 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeDestroyContext(
     if (!ctx) return;
     ctx->running.store(false);
 #if !defined(USE_FREERDP_STUB)
-    if (ctx->instance && ctx->instance->context) {
-        freerdp_abort_connect_context(ctx->instance->context);
+    {
+        std::lock_guard<std::mutex> lock(ctx->instanceMutex);
+        if (ctx->instance && ctx->instance->context) {
+            freerdp_abort_connect_context(ctx->instance->context);
+        }
     }
 #endif
     if (ctx->worker.joinable()) ctx->worker.join();

@@ -157,13 +157,16 @@ Future<void> connectAndroidRdp(
         debugPrint('[RDP_PERF] stage=TUNNEL_REBUILD_START peerId=$peerId');
         await idTunnel?.close();
         idTunnel = null;
-        if (!context.mounted) return null;
         final newTunnel = await RdpIdTunnel.open(
-          context,
+          null,
           peerId: peerId,
           remoteRdpPort: target.rdpInnerPort,
+          showToast: false,
         );
-        if (newTunnel == null) return null;
+        if (newTunnel == null) {
+          debugPrint('[RDP_PERF] stage=TUNNEL_REBUILD_FAILED peerId=$peerId');
+          return null;
+        }
         idTunnel = newTunnel;
         target = target.copyWith(
           host: '127.0.0.1',
