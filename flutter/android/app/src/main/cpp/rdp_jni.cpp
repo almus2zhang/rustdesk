@@ -1665,9 +1665,9 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, static_cast<UINT32>(colorDepth));
     const UINT32 tcpConnTimeoutMs = isRetry ? 4500 : (isLocalTunnel ? 7500 : 7000);
     // TcpAckTimeout 作用于整个会话（TCP_USER_TIMEOUT），直连保持 10s 以免弱网误断；本地隧道回环可缩短。
-    const UINT32 tcpAckTimeoutMs = isLocalTunnel ? 7500 : 10000;
+    const UINT32 tcpAckTimeoutMs = isRetry ? 7500 : 15000;
     const long long nudgeWaitMs = isRetry ? 1800 : 2000;
-    const long long firstFrameTimeoutMs = isRetry ? 8000 : 6000;
+    const long long firstFrameTimeoutMs = isRetry ? 8000 : 12000;
     freerdp_settings_set_uint32(settings, FreeRDP_TcpConnectTimeout, tcpConnTimeoutMs);
     freerdp_settings_set_uint32(settings, FreeRDP_TcpAckTimeout, tcpAckTimeoutMs);
 
