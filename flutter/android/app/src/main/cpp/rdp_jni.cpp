@@ -1638,14 +1638,12 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, useAvc444V2);
     freerdp_settings_set_bool(settings, FreeRDP_SupportVideoOptimized, graphicsMode == 2);
 
-    // 网络自适应、协议压缩与缓存优化（Windows 11 RDPGFX 依赖 NetworkAutoDetect 维持通道）
-    // 显式关闭 UDP Multitransport：TCP 隧道（127.0.0.1:localPort）无 UDP 通路，
-    // FreeRDP 3.9 默认开启 SupportMultitransport=TRUE 会使 Win11 在 LICENSE_STATE_COMPLETED 后
-    // 进入 MULTITRANSPORT_BOOTSTRAPPING_REQUEST 干等约 5 秒 UDP 超时才回退到通道 1003。
+    // 关闭建连期 NetworkAutoDetect（ce577a752 实测在 CONNECT_TIME_AUTO_DETECT_REQUEST 干等 5.1s），
+    // 同时保持 SupportMultitransport=FALSE 与事件驱动隧道就绪（无 2aa5ed625 中的 80+80ms 竞态与异步初始化改动）。
     freerdp_settings_set_bool(settings, FreeRDP_SupportMultitransport, FALSE);
     freerdp_settings_set_uint32(settings, FreeRDP_MultitransportFlags, 0);
     freerdp_settings_set_uint32(settings, FreeRDP_ConnectionType, connType);
-    freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_NetworkAutoDetect, FALSE);
     freerdp_settings_set_bool(settings, FreeRDP_CompressionEnabled, TRUE);
     freerdp_settings_set_uint32(settings, FreeRDP_CompressionLevel, PACKET_COMPR_TYPE_RDP8);
     freerdp_settings_set_bool(settings, FreeRDP_GfxSmallCache, TRUE);

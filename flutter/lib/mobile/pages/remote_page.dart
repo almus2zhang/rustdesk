@@ -71,7 +71,8 @@ class RemotePage extends StatefulWidget {
       this.isUsbDisplay = false,
       this.isSecondaryDisplay = false,
       this.isMobileMode = false,
-      this.rdpProfile})
+      this.rdpProfile,
+      this.onRebuildRdpTunnel})
       : super(key: key);
 
   final String id;
@@ -82,6 +83,7 @@ class RemotePage extends StatefulWidget {
   final bool isSecondaryDisplay;
   final bool isMobileMode;
   final RdpProfile? rdpProfile;
+  final Future<RdpProfile?> Function()? onRebuildRdpTunnel;
 
   @override
   State<RemotePage> createState() => _RemotePageState(id);
@@ -91,6 +93,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool get isSecondary =>
       widget.isUsbDisplay || widget.isSecondaryDisplay || widget.isMobileMode;
   bool get isRdp => widget.rdpProfile != null;
+  RdpProfile? _activeRdpProfile;
   Worker? _rdpStateWorker;
   Timer? _rdpResizeTimer;
   int _rdpAviRetryCount = 0;
@@ -117,8 +120,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   Future<void> _startRdpSession() async {
-    final profile = widget.rdpProfile;
+    final profile = _activeRdpProfile ?? widget.rdpProfile;
     if (profile == null || !mounted) return;
+    _activeRdpProfile = profile;
     final view = View.of(context);
     final physSize = view.physicalSize;
     final physW = physSize.width.round().clamp(640, 4096);
@@ -164,9 +168,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               '[RDP_PERF] stage=UI_AUTO_RETRY attempt=$_rdpAviRetryCount reason=$msg');
           rdp.disconnect();
           rdp.statusMessage.value =
-              '[40%] 连接通道波动，正在自动重连 ($_rdpAviRetryCount/2)...';
+              '[40%] 连接通道波动，正在重建隧道并重连 ($_rdpAviRetryCount/2)...';
           rdp.connectionState.value = RdpManager.stateConnecting;
-          Future.delayed(const Duration(milliseconds: 800), () {
+          Future.delayed(const Duration(milliseconds: 500), () async {
+            if (!mounted) return;
+            if (widget.onRebuildRdpTunnel != null) {
+              final rebuilt = await widget.onRebuildRdpTunnel!();
+              if (!mounted) return;
+              if (rebuilt != null) {
+                _activeRdpProfile = rebuilt;
+              }
+            }
             if (mounted) {
               _startRdpSession();
             }

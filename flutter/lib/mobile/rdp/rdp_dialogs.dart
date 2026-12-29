@@ -151,12 +151,37 @@ Future<void> connectAndroidRdp(
   }
   try {
     debugPrint('[RDP_PERF] stage=FLUTTER_ROUTE_PUSH t_ms=${perfSw.elapsedMilliseconds} target=${target.host}:${target.port}');
+    Future<RdpProfile?> Function()? rebuildTunnel;
+    if (useRdeskTunnelNow) {
+      rebuildTunnel = () async {
+        debugPrint('[RDP_PERF] stage=TUNNEL_REBUILD_START peerId=$peerId');
+        await idTunnel?.close();
+        idTunnel = null;
+        if (!context.mounted) return null;
+        final newTunnel = await RdpIdTunnel.open(
+          context,
+          peerId: peerId,
+          remoteRdpPort: target.rdpInnerPort,
+        );
+        if (newTunnel == null) return null;
+        idTunnel = newTunnel;
+        target = target.copyWith(
+          host: '127.0.0.1',
+          port: newTunnel.localPort,
+          useDnsTxt: false,
+          useAviTunnel: false,
+        );
+        debugPrint('[RDP_PERF] stage=TUNNEL_REBUILD_READY port=${newTunnel.localPort}');
+        return target;
+      };
+    }
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (BuildContext context) => RemotePage(
           id: target.displayTitle,
           rdpProfile: target,
+          onRebuildRdpTunnel: rebuildTunnel,
         ),
       ),
     );
