@@ -36,6 +36,7 @@
 #include <freerdp/channels/rdpei.h>
 #include <freerdp/event.h>
 #include <freerdp/error.h>
+#include <winpr/wlog.h>
 #include <openssl/core.h>
 #include <openssl/provider.h>
 #include <openssl/err.h>
@@ -308,6 +309,95 @@ static void notifyDesktopResized(RdpContextHolder* ctx, int width, int height) {
 }
 
 static std::atomic<uint64_t> g_rdp_frame_count{0};
+
+#if !defined(USE_FREERDP_STUB)
+static std::mutex g_wlogProbeMutex;
+static bool g_wlogProbeActive = false;
+static std::chrono::steady_clock::time_point g_wlogLastTime{};
+static std::string g_wlogPrevFunc;
+static std::string g_wlogPrevSnippet;
+static long long g_wlogSlowestMs = 0;
+static std::string g_wlogSlowestSummary;
+
+static BOOL onWLogProbeMessage(const wLogMessage* msg) {
+    if (!msg) return TRUE;
+    std::lock_guard<std::mutex> lock(g_wlogProbeMutex);
+    if (!g_wlogProbeActive) return TRUE;
+    auto now = std::chrono::steady_clock::now();
+    const char* fn = (msg->FunctionName && msg->FunctionName[0]) ? msg->FunctionName : "?";
+    std::string snippet;
+    if (msg->TextString && msg->TextString[0]) {
+        snippet.assign(msg->TextString, strnlen(msg->TextString, 48));
+    }
+    if (g_wlogLastTime.time_since_epoch().count() != 0) {
+        auto deltaMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - g_wlogLastTime).count();
+        if (deltaMs >= 800 && deltaMs > g_wlogSlowestMs) {
+            g_wlogSlowestMs = deltaMs;
+            char buf[256];
+            snprintf(buf, sizeof(buf), "%.1fs: %s -> %s (%s)",
+                     deltaMs / 1000.0,
+                     g_wlogPrevFunc.c_str(),
+                     fn,
+                     snippet.c_str());
+            g_wlogSlowestSummary = buf;
+            LOGI("[WLOG_GAP] %s | prev=%s", buf, g_wlogPrevSnippet.c_str());
+        }
+    }
+    g_wlogLastTime = now;
+    g_wlogPrevFunc = fn;
+    g_wlogPrevSnippet = snippet;
+    return TRUE;
+}
+
+static void startWLogConnectProbe() {
+    static std::once_flag s_wlogOnce;
+    static wLogCallbacks s_callbacks{};
+    std::call_once(s_wlogOnce, []() {
+        wLog* root = WLog_GetRoot();
+        if (root) {
+            WLog_SetLogAppenderType(root, WLOG_APPENDER_CALLBACK);
+            wLogAppender* appender = WLog_GetLogAppender(root);
+            if (appender) {
+                s_callbacks.message = onWLogProbeMessage;
+                WLog_ConfigureAppender(appender, "callbacks", &s_callbacks);
+                WLog_OpenAppender(root);
+            }
+        }
+    });
+    {
+        std::lock_guard<std::mutex> lock(g_wlogProbeMutex);
+        g_wlogProbeActive = true;
+        g_wlogLastTime = std::chrono::steady_clock::now();
+        g_wlogPrevFunc = "connect_start";
+        g_wlogPrevSnippet.clear();
+        g_wlogSlowestMs = 0;
+        g_wlogSlowestSummary.clear();
+    }
+    wLog* root = WLog_GetRoot();
+    if (root) {
+        WLog_SetLogLevel(root, WLOG_DEBUG);
+    }
+}
+
+static std::string getWLogSlowestSummary(bool stopProbe) {
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lock(g_wlogProbeMutex);
+        out = g_wlogSlowestSummary;
+        if (stopProbe) {
+            g_wlogProbeActive = false;
+        }
+    }
+    if (stopProbe) {
+        wLog* root = WLog_GetRoot();
+        if (root) {
+            WLog_SetLogLevel(root, WLOG_WARN);
+        }
+    }
+    return out;
+}
+#endif
 
 static void renderBufferToWindow(RdpContextHolder* ctx, const uint8_t* src, int w, int h, int srcStride) {
     std::lock_guard<std::mutex> lock(ctx->windowMutex);
@@ -1349,9 +1439,15 @@ static BOOL onPointerSetPosition(rdpContext* context, UINT32 x, UINT32 y) {
 static BOOL onPostConnect(freerdp* instance) {
     auto* custom = reinterpret_cast<CustomRdpContext*>(instance->context);
     if (custom && custom->holder) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "[75%%] NLA 认证通过 (%.1fs)，正在同步桌面配置...",
-                 elapsedSec(custom->holder));
+        const std::string gap = getWLogSlowestSummary(false);
+        char buf[320];
+        if (!gap.empty()) {
+            snprintf(buf, sizeof(buf), "[75%%] NLA 认证通过 (%.1fs) | 卡点 %s",
+                     elapsedSec(custom->holder), gap.c_str());
+        } else {
+            snprintf(buf, sizeof(buf), "[75%%] NLA 认证通过 (%.1fs)，正在同步桌面配置...",
+                     elapsedSec(custom->holder));
+        }
         notifyState(custom->holder, 1, buf);
     }
     rdpContext* context = instance->context;
@@ -1659,23 +1755,37 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     LOGI("GDI initialized before connect (%dx%d, depth=%d)", width, height, colorDepth);
 
     ctx->connectStart = std::chrono::steady_clock::now();
+    startWLogConnectProbe();
     ctx->worker = std::thread([ctx]() {
         if (!freerdp_connect(ctx->instance)) {
+            const std::string gap = getWLogSlowestSummary(true);
             UINT32 err = freerdp_get_last_error(ctx->instance->context);
             const char* errName = freerdp_get_last_error_name(err);
             const char* errDesc = freerdp_get_last_error_string(err);
-            char msg[256];
-            snprintf(msg, sizeof(msg), "连接失败: %s (0x%08X)", errName ? errName : "UNKNOWN", err);
+            char msg[384];
+            if (!gap.empty()) {
+                snprintf(msg, sizeof(msg), "连接失败: %s (0x%08X) | 卡点 %s",
+                         errName ? errName : "UNKNOWN", err, gap.c_str());
+            } else {
+                snprintf(msg, sizeof(msg), "连接失败: %s (0x%08X)",
+                         errName ? errName : "UNKNOWN", err);
+            }
             LOGE("freerdp_connect failed: %s - %s", msg, errDesc ? errDesc : "");
             notifyState(ctx, 3, msg);
             releaseContext(ctx);
             return;
         }
+        const std::string gap = getWLogSlowestSummary(true);
         // 保持加载提示直到首帧真正通过 onEndPaint 渲染上屏，不再提前刷出空白 primary_buffer（消除白屏卡顿）
         if (!ctx->firstFrameShown.load(std::memory_order_acquire)) {
-            char buf[128];
-            snprintf(buf, sizeof(buf), "[90%%] 已登录 (%.1fs)，正在等待 Windows 首帧画面...",
-                     elapsedSec(ctx));
+            char buf[320];
+            if (!gap.empty()) {
+                snprintf(buf, sizeof(buf), "[90%%] 已登录 (%.1fs) 等待首帧\n卡点: %s",
+                         elapsedSec(ctx), gap.c_str());
+            } else {
+                snprintf(buf, sizeof(buf), "[90%%] 已登录 (%.1fs)，正在等待 Windows 首帧画面...",
+                         elapsedSec(ctx));
+            }
             notifyState(ctx, 1, buf);
         } else {
             notifyState(ctx, 2, "已连接");
