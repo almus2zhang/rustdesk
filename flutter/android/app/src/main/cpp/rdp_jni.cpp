@@ -1113,7 +1113,7 @@ static void onChannelConnected(void* context, const ChannelConnectedEventArgs* e
                     layout.Height = static_cast<UINT32>(ph);
                     layout.PhysicalWidth = static_cast<UINT32>(std::clamp((pw * 254) / 960, 100, 2000));
                     layout.PhysicalHeight = static_cast<UINT32>(std::clamp((ph * 254) / 960, 100, 2000));
-                    layout.Orientation = ORIENTATION_LANDSCAPE;
+                    layout.Orientation = (pw >= ph) ? ORIENTATION_LANDSCAPE : 1;
                     layout.DesktopScaleFactor = static_cast<UINT32>(std::clamp(pdpi, 100, 500));
                     layout.DeviceScaleFactor = 100;
                     context->SendMonitorLayout(context, 1, &layout);
@@ -1837,6 +1837,23 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
                     if (ctx->instance->context->update && ctx->instance->context->update->RefreshRect) {
                         ctx->instance->context->update->RefreshRect(ctx->instance->context, 1, &rect);
                     }
+                    {
+                        DispClientContext* dispCtx = nullptr; bool dispReady = false;
+                        { std::lock_guard<std::mutex> lk(ctx->dispMutex); dispCtx = ctx->disp; dispReady = (dispCtx != nullptr && dispCtx->SendMonitorLayout != nullptr && ctx->dispCapsReady); }
+                        if (dispReady) {
+                            DISPLAY_CONTROL_MONITOR_LAYOUT layout{};
+                            layout.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
+                            layout.Width = static_cast<UINT32>(ctx->desktopWidth.load());
+                            layout.Height = static_cast<UINT32>(ctx->desktopHeight.load());
+                            layout.PhysicalWidth = static_cast<UINT32>(std::clamp((ctx->desktopWidth.load() * 254) / 960, 100, 2000));
+                            layout.PhysicalHeight = static_cast<UINT32>(std::clamp((ctx->desktopHeight.load() * 254) / 960, 100, 2000));
+                            layout.Orientation = (layout.Width >= layout.Height) ? ORIENTATION_LANDSCAPE : 1;
+                            layout.DesktopScaleFactor = 200;
+                            layout.DeviceScaleFactor = 100;
+                            dispCtx->SendMonitorLayout(dispCtx, 1, &layout);
+                            PERF_LOG("[RDP_PERF] stage=FREERDP_DISP_LAYOUT_NUDGE wait_ms=%lld %ux%u", static_cast<long long>(waitMs), layout.Width, layout.Height);
+                        }
+                    }
                     void* winPtr = nullptr;
                     {
                         std::lock_guard<std::mutex> lk(ctx->windowMutex);
@@ -1976,7 +1993,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeUpdateResolution(
         layout.Height = static_cast<UINT32>(height);
         layout.PhysicalWidth = static_cast<UINT32>(std::clamp((static_cast<int>(width) * 254) / 960, 100, 2000));
         layout.PhysicalHeight = static_cast<UINT32>(std::clamp((static_cast<int>(height) * 254) / 960, 100, 2000));
-        layout.Orientation = ORIENTATION_LANDSCAPE;
+        layout.Orientation = (width >= height) ? ORIENTATION_LANDSCAPE : 1;
         layout.DesktopScaleFactor = static_cast<UINT32>(std::clamp(static_cast<int>(dpiScale), 100, 500));
         layout.DeviceScaleFactor = 100;
         dispCtx->SendMonitorLayout(dispCtx, 1, &layout);
