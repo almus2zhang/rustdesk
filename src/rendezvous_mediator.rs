@@ -807,6 +807,21 @@ pub fn get_local_rdp_port() -> u16 {
 }
 
 #[cfg(windows)]
+async fn forward_half_close(
+    mut a: tokio::net::TcpStream,
+    mut b: tokio::net::TcpStream,
+) {
+    use tokio::io::AsyncWriteExt;
+    let (mut ar, mut aw) = a.split();
+    let (mut br, mut bw) = b.split();
+    tokio::select! {
+        _ = tokio::io::copy(&mut ar, &mut bw) => {}
+        _ = tokio::io::copy(&mut br, &mut aw) => {}
+    }
+    let _ = aw.shutdown().await;
+    let _ = bw.shutdown().await;
+}
+#[cfg(windows)]
 async fn forward_to_local_rdp(mut client: tokio::net::TcpStream, peer: SocketAddr) {
     let rdp_port = get_local_rdp_port();
     let rdp_addr = SocketAddr::from(([127, 0, 0, 1], rdp_port));
@@ -819,7 +834,7 @@ async fn forward_to_local_rdp(mut client: tokio::net::TcpStream, peer: SocketAdd
         Ok(Ok(mut rdp)) => {
             rdp.set_nodelay(true).ok();
             log::info!("Direct/RDP mux: forwarding RDP from {} -> {}", peer, rdp_addr);
-            let _ = tokio::io::copy_bidirectional(&mut client, &mut rdp).await;
+            forward_half_close(client, rdp).await;
         }
         Ok(Err(e)) => {
             log::warn!(
@@ -934,11 +949,7 @@ pub fn start_service_direct_gateway() {
                                 {
                                     Ok(Ok(mut backend)) => {
                                         backend.set_nodelay(true).ok();
-                                        let _ = tokio::io::copy_bidirectional(
-                                            &mut client,
-                                            &mut backend,
-                                        )
-                                        .await;
+                                        forward_half_close(client, backend).await;
                                     }
                                     Ok(Err(e)) => {
                                         log::warn!(
