@@ -141,6 +141,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _rdpStateWorker = ever<int>(rdp.connectionState, (st) {
       if (!mounted) return;
       if (st == RdpManager.stateConnected) {
+        debugPrint('[RDP_PERF] stage=UI_STATE_CONNECTED size=${rdp.desktopWidth.value}x${rdp.desktopHeight.value}');
         gFFI.dialogManager.dismissAll();
         _applyRdpDisplaySize(rdp.desktopWidth.value, rdp.desktopHeight.value);
       } else if (st == RdpManager.stateError) {

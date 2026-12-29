@@ -44,6 +44,7 @@
 #define LOG_TAG "RdpCastJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define PERF_LOG(...) __android_log_print(ANDROID_LOG_INFO, "RDP_PERF", __VA_ARGS__)
 
 struct RdpContextHolder {
     JavaVM* jvm = nullptr;
@@ -102,6 +103,16 @@ struct RdpContextHolder {
     bool ignoreCert = true;
 #endif
 };
+
+static long long elapsedMs(const RdpContextHolder* ctx) {
+    if (!ctx || ctx->connectStart.time_since_epoch().count() == 0) return 0;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - ctx->connectStart).count();
+}
+
+static double elapsedSec(const RdpContextHolder* ctx) {
+    return elapsedMs(ctx) / 1000.0;
+}
 
 static JNIEnv* getEnv(RdpContextHolder* ctx, bool* attached) {
     *attached = false;
@@ -334,6 +345,8 @@ static void renderBufferToWindow(RdpContextHolder* ctx, const uint8_t* src, int 
     ANativeWindow_unlockAndPost(ctx->window);
     g_rdp_frame_count.fetch_add(1, std::memory_order_relaxed);
     if (!ctx->firstFrameShown.exchange(true, std::memory_order_acq_rel)) {
+        PERF_LOG("[RDP_PERF] stage=FREERDP_FIRST_FRAME_POSTED t_ms=%lld size=%dx%d",
+                 elapsedMs(ctx), w, h);
         notifyState(ctx, 2, "已连接");
     }
 }
@@ -1051,6 +1064,8 @@ static void onChannelConnected(void* context, const ChannelConnectedEventArgs* e
          (e && e->name) ? e->name : "NULL",
          (custom && custom->holder) ? (void*)custom->holder : (void*)0);
     if (!custom || !custom->holder || !e || !e->name) return;
+    PERF_LOG("[RDP_PERF] stage=FREERDP_CHANNEL_CONNECTED t_ms=%lld channel=%s",
+             elapsedMs(custom->holder), e->name);
 
     // 交给 client/common 标准处理器：内部会 gdi_graphics_pipeline_init(GFX)、
     // 记录 disp/rdpei/ainput 等接口，是官方 Android 客户端的推荐做法。
@@ -1165,6 +1180,10 @@ static BOOL onEndPaint(rdpContext* context) {
     if (gdi->primary && gdi->primary->hdc && gdi->primary->hdc->hwnd && gdi->primary->hdc->hwnd->invalid) {
         if (gdi->primary->hdc->hwnd->invalid->null) return TRUE;
     }
+    if (!custom->holder->firstFrameShown.load(std::memory_order_acquire)) {
+        PERF_LOG("[RDP_PERF] stage=FREERDP_FIRST_PAINT t_ms=%lld size=%dx%d",
+                 elapsedMs(custom->holder), gdi->width, gdi->height);
+    }
     renderBufferToWindow(custom->holder, gdi->primary_buffer, gdi->width, gdi->height, gdi->stride);
     return TRUE;
 }
@@ -1183,13 +1202,6 @@ static BOOL onDesktopResize(rdpContext* context) {
     return TRUE;
 }
 
-static double elapsedSec(const RdpContextHolder* ctx) {
-    if (!ctx || ctx->connectStart.time_since_epoch().count() == 0) return 0.0;
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - ctx->connectStart).count();
-    return ms / 1000.0;
-}
-
 static DWORD onVerifyCertificateEx(freerdp* instance, const char* host, UINT16 port,
                                      const char* /*common_name*/, const char* /*subject*/,
                                      const char* /*issuer*/, const char* /*fingerprint*/,
@@ -1202,6 +1214,8 @@ static DWORD onVerifyCertificateEx(freerdp* instance, const char* host, UINT16 p
          host ? host : "", port, ignoreCert ? 1 : 0,
          custom ? elapsedSec(custom->holder) : 0.0);
     if (custom && custom->holder) {
+        PERF_LOG("[RDP_PERF] stage=FREERDP_TLS_CERT_CB t_ms=%lld type=verify host=%s port=%u",
+                 elapsedMs(custom->holder), host ? host : "", port);
         char buf[128];
         snprintf(buf, sizeof(buf), "[68%%] TLS 握手完成 (%.1fs)，正在进行 NLA 身份验证...",
                  elapsedSec(custom->holder));
@@ -1223,6 +1237,8 @@ static DWORD onVerifyChangedCertificateEx(freerdp* instance, const char* host, U
          host ? host : "", port, ignoreCert ? 1 : 0,
          custom ? elapsedSec(custom->holder) : 0.0);
     if (custom && custom->holder) {
+        PERF_LOG("[RDP_PERF] stage=FREERDP_TLS_CERT_CB t_ms=%lld type=changed host=%s port=%u",
+                 elapsedMs(custom->holder), host ? host : "", port);
         char buf[128];
         snprintf(buf, sizeof(buf), "[68%%] TLS 握手完成 (%.1fs)，正在进行 NLA 身份验证...",
                  elapsedSec(custom->holder));
@@ -1234,6 +1250,8 @@ static DWORD onVerifyChangedCertificateEx(freerdp* instance, const char* host, U
 static BOOL onPreConnect(freerdp* instance) {
     auto* custom = reinterpret_cast<CustomRdpContext*>(instance->context);
     if (custom && custom->holder) {
+        PERF_LOG("[RDP_PERF] stage=FREERDP_PRE_CONNECT_BEGIN t_ms=%lld",
+                 elapsedMs(custom->holder));
         notifyState(custom->holder, 1, "[30%] 正在加载协议通道...");
     }
     rdpContext* context = instance->context;
@@ -1266,6 +1284,8 @@ static BOOL onPreConnect(freerdp* instance) {
         return FALSE;
     }
     if (custom && custom->holder) {
+        PERF_LOG("[RDP_PERF] stage=FREERDP_PRE_CONNECT_ADDINS_DONE t_ms=%lld",
+                 elapsedMs(custom->holder));
         notifyState(custom->holder, 1, "[45%] 正在建立安全连接（TLS / NLA 鉴权）...");
     }
     return TRUE;
@@ -1349,6 +1369,8 @@ static BOOL onPointerSetPosition(rdpContext* context, UINT32 x, UINT32 y) {
 static BOOL onPostConnect(freerdp* instance) {
     auto* custom = reinterpret_cast<CustomRdpContext*>(instance->context);
     if (custom && custom->holder) {
+        PERF_LOG("[RDP_PERF] stage=FREERDP_POST_CONNECT t_ms=%lld",
+                 elapsedMs(custom->holder));
         char buf[128];
         snprintf(buf, sizeof(buf), "[75%%] NLA 认证通过 (%.1fs)，正在同步桌面配置...",
                  elapsedSec(custom->holder));
@@ -1496,6 +1518,9 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     ctx->worker = std::thread([ctx]() { runStubRenderLoop(ctx); });
     return JNI_TRUE;
 #else
+    ctx->connectStart = std::chrono::steady_clock::now();
+    PERF_LOG("[RDP_PERF] stage=JNI_CONNECT_ENTER size=%dx%d dpi=%d gfx=%d bw=%d nla=%d",
+             width, height, dpiScale, graphicsMode, bandwidthProfile, nlaEnabled ? 1 : 0);
     static std::once_flag s_osslLegacyOnce;
     std::call_once(s_osslLegacyOnce, []() {
         LOGI("ENV HOME=%s OPENSSL_MODULES=%s OPENSSL_CONF=%s",
@@ -1657,13 +1682,16 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
         return JNI_FALSE;
     }
     LOGI("GDI initialized before connect (%dx%d, depth=%d)", width, height, colorDepth);
+    PERF_LOG("[RDP_PERF] stage=JNI_GDI_INIT_DONE t_ms=%lld", elapsedMs(ctx));
 
-    ctx->connectStart = std::chrono::steady_clock::now();
     ctx->worker = std::thread([ctx]() {
+        PERF_LOG("[RDP_PERF] stage=FREERDP_CONNECT_BEGIN t_ms=%lld", elapsedMs(ctx));
         if (!freerdp_connect(ctx->instance)) {
             UINT32 err = freerdp_get_last_error(ctx->instance->context);
             const char* errName = freerdp_get_last_error_name(err);
             const char* errDesc = freerdp_get_last_error_string(err);
+            PERF_LOG("[RDP_PERF] stage=FREERDP_CONNECT_RETURNED t_ms=%lld ok=0 err=%s(0x%08X)",
+                     elapsedMs(ctx), errName ? errName : "UNKNOWN", err);
             char msg[256];
             snprintf(msg, sizeof(msg), "连接失败: %s (0x%08X)",
                      errName ? errName : "UNKNOWN", err);
@@ -1672,6 +1700,8 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
             releaseContext(ctx);
             return;
         }
+        PERF_LOG("[RDP_PERF] stage=FREERDP_CONNECT_RETURNED t_ms=%lld ok=1 firstFrameShown=%d",
+                 elapsedMs(ctx), ctx->firstFrameShown.load(std::memory_order_acquire) ? 1 : 0);
         // 保持加载提示直到首帧真正通过 onEndPaint 渲染上屏，不再提前刷出空白 primary_buffer（消除白屏卡顿）
         if (!ctx->firstFrameShown.load(std::memory_order_acquire)) {
             char buf[128];

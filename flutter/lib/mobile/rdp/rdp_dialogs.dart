@@ -88,6 +88,10 @@ Future<void> connectAndroidRdp(
   );
   if (!context.mounted) return;
 
+  final perfSw = Stopwatch()..start();
+  debugPrint(
+      '[RDP_PERF] stage=CLICK_START peerId=$peerId host=${target.host} port=${target.port} isAvi=$isAviPeer useDnsTxt=${target.useDnsTxt}');
+
   // For ALL Rdesk peers (9/10-digit ID, direct IP:port, txt:, 302:, avi:)
   // without a custom override address, authenticate via Rdesk (password + 2FA)
   // and tunnel RDP over the encrypted native PortForward channel.
@@ -108,6 +112,7 @@ Future<void> connectAndroidRdp(
       useAviTunnel: false,
     );
   } else if (!target.useDnsTxt && RdpManager.is302Address(target.host)) {
+    debugPrint('[RDP_PERF] stage=RESOLVE_302_START t_ms=${perfSw.elapsedMilliseconds} host=${target.host}');
     final messenger = ScaffoldMessenger.maybeOf(context);
     messenger?.hideCurrentSnackBar();
     messenger?.showSnackBar(
@@ -122,6 +127,7 @@ Future<void> connectAndroidRdp(
           ? 21120
           : (peerId != null ? 21118 : target.port),
     );
+    debugPrint('[RDP_PERF] stage=RESOLVE_302_DONE t_ms=${perfSw.elapsedMilliseconds} resolved=$resolved');
     if (!context.mounted) return;
     if (resolved == null) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -144,6 +150,7 @@ Future<void> connectAndroidRdp(
     return;
   }
   try {
+    debugPrint('[RDP_PERF] stage=FLUTTER_ROUTE_PUSH t_ms=${perfSw.elapsedMilliseconds} target=${target.host}:${target.port}');
     await Navigator.push(
       context,
       MaterialPageRoute(

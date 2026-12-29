@@ -841,6 +841,9 @@ class RdpManager {
     isActive.value = true;
 
     try {
+      final sw = Stopwatch()..start();
+      debugPrint(
+          '[RDP_PERF] stage=METHOD_CHANNEL_CONNECT_START host=${profile.host} port=${profile.port} size=${w}x$h dpi=${profile.dpiScale} gfx=${profile.graphicsMode} nla=${profile.nlaEnabled}');
       final res = await _channel.invokeMethod<Map>('connect', {
         'host': profile.host,
         'port': profile.port,
@@ -860,6 +863,8 @@ class RdpManager {
         'nlaEnabled': profile.nlaEnabled,
         'ignoreCert': profile.ignoreCert,
       });
+      debugPrint(
+          '[RDP_PERF] stage=METHOD_CHANNEL_CONNECT_RETURNED dt_ms=${sw.elapsedMilliseconds} ok=${res != null && res['textureId'] != null}');
       if (res != null && res['textureId'] != null) {
         textureId.value = (res['textureId'] as num).toInt();
         return true;

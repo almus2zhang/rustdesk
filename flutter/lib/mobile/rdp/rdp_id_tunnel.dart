@@ -21,6 +21,8 @@ class RdpIdTunnel {
     required String peerId,
     int remoteRdpPort = 3389,
   }) async {
+    final sw = Stopwatch()..start();
+    debugPrint('[RDP_PERF] stage=TUNNEL_OPEN_START peer=$peerId remoteRdpPort=$remoteRdpPort');
     final tmp = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final localPort = tmp.port;
     await tmp.close();
@@ -48,6 +50,7 @@ class RdpIdTunnel {
     // Note: RustDesk's PortForward mode connects & authenticates lazily when
     // the local TCP listener (127.0.0.1:localPort) accepts FreeRDP / mstsc.
     await Future.delayed(const Duration(milliseconds: 300));
+    debugPrint('[RDP_PERF] stage=TUNNEL_AFTER_300MS_WAIT dt_ms=${sw.elapsedMilliseconds} localPort=$localPort');
 
     try {
       await bind.sessionAddPortForward(
@@ -58,6 +61,7 @@ class RdpIdTunnel {
       );
       // Give the local TCP listener a brief moment to bind.
       await Future.delayed(const Duration(milliseconds: 250));
+      debugPrint('[RDP_PERF] stage=TUNNEL_LISTENER_READY dt_ms=${sw.elapsedMilliseconds} localPort=$localPort');
       return RdpIdTunnel._(peerId, localPort, ffi);
     } catch (e) {
       try {

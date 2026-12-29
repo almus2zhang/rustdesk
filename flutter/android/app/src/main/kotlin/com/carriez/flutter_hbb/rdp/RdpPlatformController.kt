@@ -42,6 +42,7 @@ class RdpPlatformController(
     @Volatile private var lastRttMs: Int = -1
     @Volatile private var lastRttProbeMs: Long = 0L
     private var lastStatsTimeMs: Long = 0L
+    @Volatile private var perfConnectStartNs: Long = 0L
     private var lastFrameCount: Long = 0L
     private var lastRxBytes: Long = -1L
     private val rttExecutor = Executors.newSingleThreadExecutor()
@@ -238,6 +239,8 @@ class RdpPlatformController(
         val ignoreCert = call.argument<Boolean>("ignoreCert") ?: true
 
         try {
+            perfConnectStartNs = System.nanoTime()
+            Log.i("RDP_PERF", "[RDP_PERF] stage=KT_HANDLE_CONNECT_ENTER host=$rawHost port=$rawPort useDnsTxt=$useDnsTxt useAvi=$useAviTunnel size=${width}x$height dpi=$dpiScale gfx=$graphicsMode nla=$nlaEnabled")
             val producer = textureRegistry.createSurfaceProducer()
             producer.setSize(width, height)
             val surface = producer.surface
@@ -247,6 +250,8 @@ class RdpPlatformController(
             b.initContext()
             b.attachSurface(surface, width, height)
             bridge = b
+            val initMs = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
+            Log.i("RDP_PERF", "[RDP_PERF] stage=KT_SURFACE_AND_CTX_READY t_ms=$initMs")
 
             val textureId = producer.id()
             result.success(mapOf("textureId" to textureId, "width" to width, "height" to height))
@@ -274,6 +279,8 @@ class RdpPlatformController(
                         "已建立伪装 AVI 通道 ($targetHost:$targetPort)，正在连接 RDP..."
                     )
                 }
+                val tBefore = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
+                Log.i("RDP_PERF", "[RDP_PERF] stage=KT_NATIVE_CONNECT_CALL t_ms=$tBefore host=$connectHost port=$connectPort")
                 b.connect(
                     host = connectHost,
                     port = connectPort,
@@ -290,13 +297,19 @@ class RdpPlatformController(
                     nlaEnabled = nlaEnabled,
                     ignoreCert = ignoreCert
                 )
+                val tAfter = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
+                Log.i("RDP_PERF", "[RDP_PERF] stage=KT_NATIVE_CONNECT_RETURNED t_ms=$tAfter dt_ms=${tAfter - tBefore}")
             }
 
             if (useDnsTxt) {
+                val tDnsStart = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
+                Log.i("RDP_PERF", "[RDP_PERF] stage=KT_DNS_TXT_START t_ms=$tDnsStart host=$rawHost")
                 onConnectionStateChanged(FreeRdpBridge.STATE_CONNECTING, "正在解析 DNS TXT: $rawHost ...")
                 ioExecutor.execute {
                     val resolved = DnsTxtResolver.resolveEndpointBlocking(rawHost)
+                    val tDnsDone = (System.nanoTime() - perfConnectStartNs) / 1_000_000L
                     resolved.onSuccess { (ip, port) ->
+                        Log.i("RDP_PERF", "[RDP_PERF] stage=KT_DNS_TXT_DONE t_ms=$tDnsDone ok=true ip=$ip port=$port")
                         if (bridge !== b) return@onSuccess
                         onConnectionStateChanged(
                             FreeRdpBridge.STATE_CONNECTING,
@@ -304,6 +317,7 @@ class RdpPlatformController(
                         )
                         startFreeRdpConnect(ip, port)
                     }.onFailure { err ->
+                        Log.i("RDP_PERF", "[RDP_PERF] stage=KT_DNS_TXT_DONE t_ms=$tDnsDone ok=false err=${err.message}")
                         if (bridge !== b) return@onFailure
                         onConnectionStateChanged(
                             FreeRdpBridge.STATE_ERROR,
@@ -362,6 +376,8 @@ class RdpPlatformController(
     }
 
     override fun onConnectionStateChanged(state: Int, message: String) {
+        val elapsedMs = if (perfConnectStartNs > 0L) (System.nanoTime() - perfConnectStartNs) / 1_000_000L else -1L
+        Log.i("RDP_PERF", "[RDP_PERF] stage=KT_STATE_CB t_ms=$elapsedMs state=$state msg=$message")
         val fullMsg = if (state == 3) {
             val aviErr = aviProxy?.lastError
             if (!aviErr.isNullOrEmpty()) "$message\n[AVI: $aviErr]" else message

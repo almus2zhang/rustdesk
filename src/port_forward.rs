@@ -57,6 +57,7 @@ pub async fn listen(
     let listener = tcp::new_listener(format!("127.0.0.1:{}", port), true).await?;
     let addr = listener.local_addr()?;
     log::info!("listening on port {:?}", addr);
+    log::info!("[RDP_PERF] stage=RUST_PF_LISTENING local_addr={:?} remote={}:{}", addr, remote_host, remote_port);
     let is_rdp = port == 0;
     if is_rdp {
         run_rdp(addr.port());
@@ -66,6 +67,7 @@ pub async fn listen(
         tokio::select! {
             Ok((forward, addr)) = listener.accept() => {
                 log::info!("new connection from {:?}", addr);
+                log::info!("[RDP_PERF] stage=RUST_PF_ACCEPT peer={:?}", addr);
                 let _ = forward.set_nodelay(true);
                 lc.write().unwrap().port_forward = (remote_host.clone(), remote_port);
                 let id = id.clone();
@@ -119,8 +121,11 @@ async fn connect_and_login(
     } else {
         ConnType::PORT_FORWARD
     };
+    let pf_start = std::time::Instant::now();
+    log::info!("[RDP_PERF] stage=RUST_PF_CLIENT_START_BEGIN id={} conn_type={:?}", id, conn_type);
     let ((mut stream, direct, _pk, _kcp, _stream_type), (feedback, rendezvous_server)) =
         Client::start(id, key, token, conn_type, interface.clone()).await?;
+    log::info!("[RDP_PERF] stage=RUST_PF_CLIENT_START_DONE dt_ms={} direct={}", pf_start.elapsed().as_millis(), direct);
     interface.msgbox(
         "connecting-progress",
         "",
@@ -195,6 +200,7 @@ async fn connect_and_login(
         }
     }
     stream.set_raw();
+    log::info!("[RDP_PERF] stage=RUST_PF_AUTH_DONE total_ms={} buffered_bytes={}", pf_start.elapsed().as_millis(), buffer.len());
     interface.msgbox(
         "connecting-progress",
         "",
