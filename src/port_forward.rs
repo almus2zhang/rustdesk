@@ -154,7 +154,7 @@ async fn connect_and_login(
 
     loop {
         tokio::select! {
-            res = timeout(READ_TIMEOUT, stream.next()) => match res {
+            res = timeout(8000, stream.next()) => match res {
                 Err(_) => {
                     bail!("Timeout");
                 }
@@ -197,6 +197,10 @@ async fn connect_and_login(
                 match d {
                     None => {
                         ui_closed = true;
+                    }
+                    Some(Data::Close) => {
+                        log::warn!("[RDP_PERF] stage=RUST_PF_AUTH_CLOSE");
+                        return Ok(None);
                     }
                     Some(Data::Login((os_username, os_password, password, remember))) => {
                         interface.handle_login_from_ui(os_username, os_password, password, remember, &mut stream).await;

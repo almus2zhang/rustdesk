@@ -2151,6 +2151,9 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
                         }
                     }
                     Some(Data::Close) => {
+                        for (_, s) in queues.iter() {
+                            s.send(Data::Close).ok();
+                        }
                         break;
                     }
                     Some(d) => {
