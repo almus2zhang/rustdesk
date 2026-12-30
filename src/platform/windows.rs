@@ -646,7 +646,7 @@ extern "system" {
     fn BlockInput(v: BOOL) -> BOOL;
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
         log::info!("Got service control event: {:?}", control_event);
@@ -708,13 +708,22 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await?;
     let mut stored_usid = None;
     loop {
-        let sids: Vec<_> = get_available_sessions(false)
-            .iter()
-            .map(|e| e.sid)
-            .collect();
+        let sids: Vec<_> = tokio::task::spawn_blocking(|| {
+            get_available_sessions(false)
+                .into_iter()
+                .map(|e| e.sid)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
         if !sids.contains(&session_id) || !is_share_rdp() {
-            let current_active_session = unsafe { get_current_session(share_rdp()) };
-            if session_id != current_active_session {
+            let share = share_rdp();
+            let current_active_session = tokio::task::spawn_blocking(move || unsafe {
+                get_current_session(share)
+            })
+            .await
+            .unwrap_or(0xFFFFFFFF);
+            if current_active_session != 0xFFFFFFFF && session_id != current_active_session {
                 session_id = current_active_session;
                 // https://github.com/rustdesk/rustdesk/discussions/10039
                 let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
@@ -769,11 +778,16 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
             },
             Err(_) => {
                 // timeout
+                let share = share_rdp();
+                let tmp = tokio::task::spawn_blocking(move || unsafe {
+                    get_current_session(share)
+                })
+                .await
+                .unwrap_or(0xFFFFFFFF);
+                if tmp == 0xFFFFFFFF {
+                    continue;
+                }
                 unsafe {
-                    let tmp = get_current_session(share_rdp());
-                    if tmp == 0xFFFFFFFF {
-                        continue;
-                    }
                     let mut close_sent = false;
                     if tmp != session_id && stored_usid != Some(session_id) {
                         log::info!("session changed from {} to {}", session_id, tmp);

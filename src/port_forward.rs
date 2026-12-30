@@ -64,6 +64,7 @@ pub async fn listen(
         run_rdp(addr.port());
     }
     let mut ui_receiver = ui_receiver;
+    let (close_tx, close_rx) = tokio::sync::watch::channel(false);
     loop {
         tokio::select! {
             Ok((forward, addr)) = listener.accept() => {
@@ -77,8 +78,9 @@ pub async fn listen(
                 match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp).await {
                     Ok(Some(stream)) => {
                         let interface = interface.clone();
+                        let close_rx = close_rx.clone();
                         tokio::spawn(async move {
-                            if let Err(err) = run_forward(forward, stream).await {
+                            if let Err(err) = run_forward(forward, stream, close_rx).await {
                                 interface.msgbox("error", "Error", &err.to_string(), "");
                             }
                             log::info!("connection from {:?} closed", addr);
@@ -97,6 +99,7 @@ pub async fn listen(
             d = ui_receiver.recv() => {
                 match d {
                     None | Some(Data::Close) => {
+                        let _ = close_tx.send(true);
                         break;
                     }
                     Some(Data::NewRDP) => {
@@ -108,6 +111,7 @@ pub async fn listen(
             }
         }
     }
+    let _ = close_tx.send(true);
     Ok(())
 }
 
@@ -234,12 +238,24 @@ async fn connect_and_login(
     Ok(Some(stream))
 }
 
-async fn run_forward(forward: Framed<TcpStream, BytesCodec>, stream: Stream) -> ResultType<()> {
+async fn run_forward(
+    forward: Framed<TcpStream, BytesCodec>,
+    stream: Stream,
+    mut close_rx: tokio::sync::watch::Receiver<bool>,
+) -> ResultType<()> {
+    if *close_rx.borrow() {
+        return Ok(());
+    }
     log::info!("new port forwarding connection started");
     let mut forward = forward;
     let mut stream = stream;
     loop {
         tokio::select! {
+            _ = close_rx.changed() => {
+                if *close_rx.borrow() {
+                    break;
+                }
+            }
             res = forward.next() => {
                 if let Some(Ok(bytes)) = res {
                     allow_err!(stream.send_bytes(bytes.into()).await);

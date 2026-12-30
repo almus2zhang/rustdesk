@@ -176,7 +176,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             if (!mounted) return;
             rdp.isActive.value = true;
             rdp.statusMessage.value =
-                '[40%] 连接通道波动，正在快速重建隧道并重试 ($attempt/2)...';
+                '[40%] 连接通道波动，正在快速重建隧道并重试 ($attempt/4)...';
             rdp.connectionState.value = RdpManager.stateConnecting;
             // Close/rebuild old tunnel BEFORE backoff (manual-cancel order):
             // host cleanup starts at tunnel close, waiting with it open
@@ -194,7 +194,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   ? rebuilt.copyWith(graphicsMode: 3)
                   : rebuilt;
             }
-            await Future.delayed(Duration(milliseconds: attempt == 1 ? 25000 : (attempt == 2 ? 35000 : 45000)));
+            await Future.delayed(Duration(milliseconds: attempt == 1 ? 3000 : (attempt == 2 ? 5000 : 8000)));
             if (!mounted) return;
             _rdpRetrying = false;
             if (mounted) {
