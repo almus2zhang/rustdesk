@@ -194,7 +194,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   ? rebuilt.copyWith(graphicsMode: 3)
                   : rebuilt;
             }
-            await Future.delayed(Duration(milliseconds: attempt == 1 ? 12000 : (attempt == 2 ? 20000 : 30000)));
+            await Future.delayed(Duration(milliseconds: attempt == 1 ? 25000 : (attempt == 2 ? 35000 : 45000)));
             if (!mounted) return;
             _rdpRetrying = false;
             if (mounted) {
