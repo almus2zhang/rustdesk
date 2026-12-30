@@ -1688,7 +1688,7 @@ Java_com_carriez_flutter_1hbb_rdp_FreeRdpBridge_nativeConnect(
     } else {
         connType = (graphicsMode == 2) ? CONNECTION_TYPE_LAN
                  : (graphicsMode == 1) ? CONNECTION_TYPE_WAN
-                                       : CONNECTION_TYPE_BROADBAND_HIGH;
+                                       : CONNECTION_TYPE_LAN;
     }
 
     freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, useGfx);
