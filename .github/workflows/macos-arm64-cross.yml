@@ -136,7 +136,20 @@ jobs:
           cp -f target/aarch64-apple-darwin/release/service target/release/service
 
           cd flutter
-          flutter build macos --release
+          flutter build macos --release --config-only
+          xcodebuild \
+            -workspace macos/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath build/macos \
+            OBJROOT="$(pwd)/build/macos/Build/Intermediates.noindex" \
+            SYMROOT="$(pwd)/build/macos/Build/Products" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            EXCLUDED_ARCHS=x86_64 \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
           cp -rf ../target/release/service ./build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/
 
       - name: Ad-hoc deep codesign, create DMG, and verify arm64 + seal + spctl
@@ -147,9 +160,11 @@ jobs:
           lipo -info "$APP_PATH/Contents/MacOS/RustDesk"
           lipo -info "$APP_PATH/Contents/MacOS/service"
           lipo -info "$APP_PATH/Contents/Frameworks/liblibrustdesk.dylib"
+          lipo -info "$APP_PATH/Contents/Frameworks/App.framework/App"
           lipo -info "$APP_PATH/Contents/MacOS/RustDesk" | grep -q "arm64"
           lipo -info "$APP_PATH/Contents/MacOS/service" | grep -q "arm64"
           lipo -info "$APP_PATH/Contents/Frameworks/liblibrustdesk.dylib" | grep -q "arm64"
+          lipo -info "$APP_PATH/Contents/Frameworks/App.framework/App" | grep -q "arm64"
 
           echo "=== Ad-hoc deep codesign ==="
           codesign --force --deep --sign - "$APP_PATH"
