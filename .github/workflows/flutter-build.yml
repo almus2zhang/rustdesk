@@ -845,6 +845,16 @@ jobs:
           fi
           ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
 
+      - name: Ad-hoc deep codesign unsigned app
+        if: env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          APP_PATH="./flutter/build/macos/Build/Products/Release/RustDesk.app"
+          # Re-seal bundle after build.py stages Contents/MacOS/service so the ad-hoc
+          # signature seal is intact. When MACOS_P12_BASE64 is present, the Developer ID
+          # signing step below overwrites this with --force --options runtime.
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
       - name: create unsigned dmg
         if: env.UPLOAD_ARTIFACT == 'true'
         run: |
@@ -852,6 +862,36 @@ jobs:
           CREATE_DMG="$(readlink -f "$CREATE_DMG")"
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
           create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/RustDesk.app
+
+      - name: Verify unsigned DMG signature, spctl and launch smoke
+        if: env.UPLOAD_ARTIFACT == 'true' && env.MACOS_P12_BASE64 == null
+        run: |
+          set -euo pipefail
+          DMG="rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg"
+          MNT="/tmp/mnt-rustdesk-verify"
+          DST="/tmp/verify-rustdesk-app"
+          rm -rf "$MNT" "$DST"
+          mkdir -p "$MNT" "$DST"
+          hdiutil attach "$DMG" -mountpoint "$MNT" -nobrowse -readonly
+          cp -R "$MNT/RustDesk.app" "$DST/RustDesk.app"
+          hdiutil detach "$MNT" -force || true
+          echo "=== 1. codesign --verify --deep --strict ==="
+          codesign --verify --deep --strict --verbose=2 "$DST/RustDesk.app"
+          echo "=== 2. codesign -dvvv ==="
+          codesign -dvvv "$DST/RustDesk.app" 2>&1 || true
+          echo "=== 3. spctl assessment ==="
+          set +e
+          spctl -a -vvv -t exec "$DST/RustDesk.app" 2>&1
+          SPCTL_RC=$?
+          set -e
+          echo "spctl exitCode=$SPCTL_RC"
+          echo "=== 4. Launch smoke after xattr -dr com.apple.quarantine ==="
+          xattr -dr com.apple.quarantine "$DST/RustDesk.app" 2>/dev/null || true
+          open -n "$DST/RustDesk.app"
+          sleep 4
+          pgrep -fl RustDesk
+          pkill -x RustDesk || true
+          rm -rf "$MNT" "$DST"
 
       - name: Upload unsigned macOS app
         if: env.UPLOAD_ARTIFACT == 'true'
