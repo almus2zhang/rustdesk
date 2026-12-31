@@ -9,7 +9,8 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
-bool get isRdpSupported => !kIsWeb && (Platform.isAndroid || Platform.isWindows);
+bool get isRdpSupported =>
+    !kIsWeb && (Platform.isAndroid || Platform.isWindows || Platform.isMacOS);
 
 class RdpScanCode {
   final int code;

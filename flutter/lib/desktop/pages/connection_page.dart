@@ -223,7 +223,7 @@ class _ConnectionPageState extends State<ConnectionPage>
   Worker? _lastConnectWorker;
 
   Future<void> _restoreLastConnectToInput() async {
-    if (isWindows) {
+    if (isRdpSupported) {
       await RdpManager.instance.loadProfiles();
       final meta = await RdpManager.instance.loadLastConnectMeta();
       if (meta != null && (meta['displayAddress'] ?? '').isNotEmpty) {
@@ -259,10 +259,10 @@ class _ConnectionPageState extends State<ConnectionPage>
     }
   }
 
-  /// Resolve address bar button state for Windows (matching Android):
+  /// Resolve address bar button state for Windows/macOS (matching Android):
   /// returns (enableRdp, enableRdk, matchedPureRdp, dualPeerId)
   (bool, bool, RdpProfile?, String?) _resolveAddressBarMode() {
-    if (!isWindows) return (false, true, null, null);
+    if (!isRdpSupported) return (false, true, null, null);
     final raw = _idController.text.trim();
     final lower = raw.toLowerCase();
     final cleanId = _idController.id.trim();
@@ -394,7 +394,7 @@ class _ConnectionPageState extends State<ConnectionPage>
     super.initState();
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
-    if (isWindows) {
+    if (isRdpSupported) {
       _lastConnectWorker = ever<int>(RdpManager.instance.lastConnectRevision, (_) {
         if (mounted) _restoreLastConnectToInput();
       });
@@ -596,7 +596,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                         );
                       }
                       String textToFind = textEditingValue.text.toLowerCase();
-                      final rdpPeers = isWindows
+                      final rdpPeers = isRdpSupported
                           ? RdpManager.instance.savedProfiles
                               .map((p) => p.toPeer())
                               .toList()
@@ -667,7 +667,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                   },
                   onSelected: (option) {
                     setState(() {
-                      if (isWindows && RdpManager.isPureRdpPeerId(option.id)) {
+                      if (isRdpSupported && RdpManager.isPureRdpPeerId(option.id)) {
                         final p =
                             RdpManager.instance.findSavedProfileByPeerId(option.id);
                         _selectedPureRdpProfile = p;
@@ -746,7 +746,7 @@ class _ConnectionPageState extends State<ConnectionPage>
             Padding(
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                if (isWindows)
+                if (isRdpSupported)
                   Obx(() {
                     RdpManager.instance.peerRdpRevision.value;
                     RdpManager.instance.savedProfiles.length;

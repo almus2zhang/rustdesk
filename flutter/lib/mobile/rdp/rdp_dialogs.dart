@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/desktop/rdp/macos_rdp_launcher.dart';
 import 'package:flutter_hbb/desktop/rdp/windows_rdp_launcher.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart';
 import 'package:flutter_hbb/mobile/rdp/rdp_id_tunnel.dart';
@@ -146,6 +147,29 @@ Future<void> connectAndroidRdp(
       context,
       target,
       onExit: idTunnel != null ? () => idTunnel!.close() : null,
+    );
+    return;
+  }
+  if (!kIsWeb && Platform.isMacOS) {
+    final (w, h) = target.resolveTargetSize(1920, 1080);
+    await MacOsRdpLauncher.launch(
+      context,
+      MacOsRdpLaunchParams(
+        host: target.host,
+        port: target.port,
+        username: target.username,
+        domain: target.domain,
+        useDnsTxt: target.useDnsTxt,
+        ignoreCert: target.ignoreCert,
+        nlaEnabled: target.nlaEnabled,
+        enableMic: target.enableMic,
+        fullscreen: target.resolutionMode == 'auto',
+        desktopWidth: w,
+        desktopHeight: h,
+      ),
+      tunnelKey: peerId ?? target.syntheticPeerId,
+      onCleanup: idTunnel != null ? () => idTunnel!.close() : null,
+      resolveTxtHostPort: WindowsRdpLauncher.resolveTxtHostPort,
     );
     return;
   }

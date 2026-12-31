@@ -1702,7 +1702,7 @@ class RecentPeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if ((isWindows || isAndroid) &&
+    if (isRdpSupported &&
         (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
@@ -1786,7 +1786,7 @@ class FavoritePeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if ((isWindows || isAndroid) &&
+    if (isRdpSupported &&
         (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
@@ -1896,7 +1896,7 @@ class DiscoveredPeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if ((isWindows || isAndroid) &&
+    if (isRdpSupported &&
         (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
@@ -1974,7 +1974,7 @@ class AddressBookPeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if ((isWindows || isAndroid) &&
+    if (isRdpSupported &&
         (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }
@@ -2152,7 +2152,7 @@ class MyGroupPeerCard extends BasePeerCard {
     if (!isWeb) {
       menuItems.add(await _forceAlwaysRelayAction(peer.id));
     }
-    if ((isWindows || isAndroid) &&
+    if (isRdpSupported &&
         (peer.platform == kPeerPlatformWindows || peer.platform.isEmpty)) {
       menuItems.add(_rdpAction(context, peer.id));
     }

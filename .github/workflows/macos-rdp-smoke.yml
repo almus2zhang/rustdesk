@@ -1,0 +1,49 @@
+name: macOS RDP Launcher Smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'flutter/lib/desktop/rdp/macos_rdp_launcher.dart'
+      - 'flutter/test/macos_rdp_launcher_test.dart'
+      - '.github/workflows/macos-rdp-smoke.yml'
+
+jobs:
+  macos-rdp-smoke:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          cache: true
+
+      - name: Run Flutter macOS RDP unit & widget smoke tests
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter test -r expanded test/macos_rdp_launcher_test.dart
+
+      - name: Real macOS open & mdfind smoke check
+        run: |
+          echo "=== 1. Verify mdfind works on macOS runner ==="
+          mdfind "kMDItemCFBundleIdentifier == 'com.microsoft.rdc.macos'" || true
+          echo "=== 2. Verify /usr/bin/open fails cleanly when app is missing ==="
+          TMP_RDP="/tmp/rustdesk_rdp_smoke_54321.rdp"
+          printf 'full address:s:127.0.0.1:54321\r\nprompt for credentials:i:1\r\nusername:s:ken\r\n' > "$TMP_RDP"
+          cat "$TMP_RDP"
+          set +e
+          /usr/bin/open -a "/Applications/Windows App.app" "$TMP_RDP"
+          RC=$?
+          set -e
+          echo "open -a missing app exitCode=$RC"
+          if [ "$RC" -eq 0 ]; then
+            echo "Unexpected exitCode=0 for missing Windows App"
+            exit 1
+          fi
+          rm -f "$TMP_RDP"
+          echo "=== macOS RDP smoke passed ==="
