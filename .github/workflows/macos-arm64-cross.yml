@@ -88,6 +88,9 @@ jobs:
 
       - name: Install vcpkg arm64-osx dependencies
         run: |
+          # vcpkg.json lists osx ffmpeg only under host:true; enable host:false for osx
+          # so cross-compiling arm64-osx on x64-osx installs arm64 ffmpeg headers & libs.
+          sed -i -e 's/"((android | ios | (linux & arm32)) & static)"/"((android | ios | osx | (linux \& arm32)) \& static)"/' vcpkg.json
           if ! $VCPKG_ROOT/vcpkg install --triplet arm64-osx --x-install-root="$VCPKG_ROOT/installed"; then
             find "${VCPKG_ROOT}/" -name "*.log" | head -n 5 | while read -r _1; do
               echo "$_1:"
@@ -95,6 +98,7 @@ jobs:
             done
             exit 1
           fi
+          test -f "$VCPKG_ROOT/installed/arm64-osx/include/libavutil/attributes.h"
 
       - name: Cross-compile Rust & Flutter for native arm64
         run: |
