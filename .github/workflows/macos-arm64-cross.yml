@@ -41,11 +41,11 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install llvm create-dmg
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install create-dmg
           if ! command -v pkg-config &>/dev/null; then
-            brew install pkg-config
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install pkg-config
           fi
-          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           unzip -q nasm-2.16.03-macosx.zip
           sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
           nasm --version
@@ -120,7 +120,7 @@ jobs:
           open(p, "w").write(s.replace(old, new, 1))
           PYEOF
 
-          export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
+          export LIBCLANG_PATH="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib"
           export MACOSX_DEPLOYMENT_TARGET="${MIN_MACOS_VERSION}"
           export VCPKG_ROOT="${VCPKG_ROOT}"
           export VCPKG_DEFAULT_TRIPLET="arm64-osx"
