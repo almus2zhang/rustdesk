@@ -1,0 +1,183 @@
+name: Build macOS arm64 (Cross on Intel)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/macos-arm64-cross.yml'
+
+env:
+  MAC_RUST_VERSION: 1.81
+  FLUTTER_VERSION: 3.24.5
+  VCPKG_COMMIT_ID: 120deac3062162151622ca4860575a33844ba10b
+  VCPKG_BINARY_SOURCES: clear;x-gha,readwrite
+  VERSION: 1.4.6
+
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+
+  build-macos-arm64:
+    name: aarch64-apple-darwin (cross on macos-15-intel)
+    runs-on: macos-15-intel
+    needs: [generate-bridge]
+    env:
+      VCPKG_DEFAULT_TRIPLET: arm64-osx
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-osx
+      SDKROOT: /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build tools
+        run: |
+          brew install llvm create-dmg
+          if ! command -v pkg-config &>/dev/null; then
+            brew install pkg-config
+          fi
+          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          unzip -q nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+          nasm --version
+
+      - name: Install flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Patch flutter
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          [[ "3.24.5" == "${{ env.FLUTTER_VERSION }}" ]] && git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          cd "$(dirname "$(which flutter)")"
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
+
+      - name: Install Rust toolchain (aarch64-apple-darwin target)
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: aarch64-apple-darwin
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: macos-arm64-cross
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@v4
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Install vcpkg arm64-osx dependencies
+        run: |
+          if ! $VCPKG_ROOT/vcpkg install --triplet arm64-osx --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | head -n 5 | while read -r _1; do
+              echo "$_1:"
+              tail -n 60 "$_1"
+            done
+            exit 1
+          fi
+
+      - name: Cross-compile Rust & Flutter for native arm64
+        run: |
+          set -euo pipefail
+          MIN_MACOS_VERSION="12.3"
+          sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
+          sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
+          sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+          # Force arm64 architecture for cross-compile on Intel Xcode
+          sed -i -e 's/ARCHS = "\$(ARCHS_STANDARD)";/ARCHS = arm64;/g' flutter/macos/Runner.xcodeproj/project.pbxproj
+          sed -i -e 's/ONLY_ACTIVE_ARCH = YES;/ONLY_ACTIVE_ARCH = NO;/g' flutter/macos/Runner.xcodeproj/project.pbxproj
+          python3 - << 'PYEOF'
+          p = "flutter/macos/Podfile"
+          s = open(p).read()
+          old = "    flutter_additional_macos_build_settings(target)"
+          new = """    flutter_additional_macos_build_settings(target)
+              target.build_configurations.each do |config|
+                config.build_settings['ARCHS'] = 'arm64'
+                config.build_settings['ONLY_ACTIVE_ARCH'] = 'NO'
+                config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '12.3'
+              end"""
+          assert old in s, "Podfile pattern not found"
+          open(p, "w").write(s.replace(old, new, 1))
+          PYEOF
+
+          export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
+          export MACOSX_DEPLOYMENT_TARGET="${MIN_MACOS_VERSION}"
+          export VCPKG_ROOT="${VCPKG_ROOT}"
+          export VCPKG_DEFAULT_TRIPLET="arm64-osx"
+          cargo build --target aarch64-apple-darwin --features flutter,hwcodec,unix-file-copy-paste,screencapturekit --release
+
+          mkdir -p target/release
+          cp -f target/aarch64-apple-darwin/release/liblibrustdesk.dylib target/release/liblibrustdesk.dylib
+          cp -f target/aarch64-apple-darwin/release/liblibrustdesk.dylib target/release/librustdesk.dylib
+          cp -f target/aarch64-apple-darwin/release/service target/release/service
+
+          cd flutter
+          flutter build macos --release
+          cp -rf ../target/release/service ./build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/
+
+      - name: Ad-hoc deep codesign, create DMG, and verify arm64 + seal + spctl
+        run: |
+          set -euo pipefail
+          APP_PATH="./flutter/build/macos/Build/Products/Release/RustDesk.app"
+          echo "=== Verify native arm64 Mach-O slices ==="
+          lipo -info "$APP_PATH/Contents/MacOS/RustDesk"
+          lipo -info "$APP_PATH/Contents/MacOS/service"
+          lipo -info "$APP_PATH/Contents/Frameworks/liblibrustdesk.dylib"
+          lipo -info "$APP_PATH/Contents/MacOS/RustDesk" | grep -q "arm64"
+          lipo -info "$APP_PATH/Contents/MacOS/service" | grep -q "arm64"
+          lipo -info "$APP_PATH/Contents/Frameworks/liblibrustdesk.dylib" | grep -q "arm64"
+
+          echo "=== Ad-hoc deep codesign ==="
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+          echo "=== Create DMG ==="
+          CREATE_DMG="$(command -v create-dmg)"
+          CREATE_DMG="$(readlink -f "$CREATE_DMG")"
+          sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
+          DMG="rustdesk-${{ env.VERSION }}-aarch64.dmg"
+          create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 "$DMG" "$APP_PATH"
+
+          echo "=== Verify mounted DMG signature & spctl ==="
+          MNT="/tmp/mnt-arm64-verify"
+          DST="/tmp/verify-arm64-app"
+          rm -rf "$MNT" "$DST"
+          mkdir -p "$MNT" "$DST"
+          hdiutil attach "$DMG" -mountpoint "$MNT" -nobrowse -readonly
+          cp -R "$MNT/RustDesk.app" "$DST/RustDesk.app"
+          hdiutil detach "$MNT" -force || true
+          codesign --verify --deep --strict --verbose=2 "$DST/RustDesk.app"
+          codesign -dvvv "$DST/RustDesk.app" 2>&1 || true
+          set +e
+          spctl -a -vvv -t exec "$DST/RustDesk.app" 2>&1
+          SPCTL_RC=$?
+          set -e
+          echo "spctl exitCode=$SPCTL_RC"
+          shasum -a 256 "$DMG"
+          rm -rf "$MNT" "$DST"
+
+      - name: Upload native arm64 macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-unsigned-macos-aarch64
+          path: rustdesk-${{ env.VERSION }}-aarch64.dmg
